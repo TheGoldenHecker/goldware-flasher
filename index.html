@@ -100,6 +100,8 @@ pre{background:#0b0906;border:1px solid var(--line);border-radius:8px;padding:10
 <dialog id="daide" aria-labelledby="ta"><form method="dialog"><h2 id="ta">Aide</h2><button class="x" aria-label="Fermer">×</button></form>
   <details><summary>Elle n’apparaît pas dans la liste</summary>
     <p>Essaie un autre câble : certains ne font que charger. Ferme aussi les autres onglets et programmes qui lui parlent, comme le site de NumWorks.</p></details>
+  <details><summary>Quelle version officielle faut-il ?</summary>
+    <p>De la 23.2 à la 26 : la page adapte Goldware à la version de la calculatrice. Seule la 24.5.0 a été essayée en vrai. Après une mise à jour officielle, reviens ici pour remettre Goldware.</p></details>
   <details><summary>Et sur mon téléphone ?</summary>
     <p><b>Android : oui</b>, avec Chrome et un câble USB-C, quand la page est ouverte depuis une adresse en https. <b>iPhone et iPad : non</b>, Apple bloque l’USB dans tous les navigateurs.</p></details>
   <details><summary>Où sont les fichiers de Goldware ?</summary>
@@ -138,6 +140,20 @@ const GW = (() => {
   const u32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
   const le32 = n => [n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24 & 255];
   const ascii = (b, o, n) => { let s = ''; for (let i = 0; i < n && b[o + i]; i++) s += String.fromCharCode(b[o + i]); return s; };
+  /* Goldware est compilé pour Epsilon 24.5.0. Au lancement, le noyau officiel compare la version écrite dans l'en-tête à la
+   * sienne et refuse si elles diffèrent (« OFFICIAL UPGRADE REQUIRED », docs/build/README.md d'Epsilon). On y écrit donc la
+   * version de la calculatrice. Les appels au noyau, la mémoire et les touches sont les mêmes dans le code public
+   * de 23.2.3 à 26.1 (comparés le 28 décembre 2026) ; seule la 24.5.0 a été essayée en vrai.
+   * 'exacte' : essayée ; 'proche' : même série 24 ; 'voisine' : même interface ; 'vieille' et '' : refusées. */
+  const fitOf = ver => {
+    const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(ver); if (!m) return '';
+    const major = +m[1], minor = +m[2];
+    if (ver === K.EPSILON) return 'exacte';
+    if (major < 23 || (major === 23 && minor < 2)) return 'vieille';
+    return major === 24 ? 'proche' : major <= 26 ? 'voisine' : '';
+  };
+  const withVersion = (d, ver) => { if (ascii(d, 4, 8) === ver) return d; const c = d.slice(), f = new Uint8Array(8); f.set([...ver].map(x => x.charCodeAt(0))); c.set(f, 4); return c; };
+  const has = (d, word) => { const w = [...word].map(x => x.charCodeAt(0)); for (let i = d.indexOf(w[0]); i >= 0; i = d.indexOf(w[0], i + 1)) if (w.every((c, k) => d[i + k] === c)) return true; return false; };
   const same = (a, b) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
   const allFF = b => { for (let i = 0; i < b.length; i++) if (b[i] !== 255) return false; return true; };
   const sha256 = async b => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -427,9 +443,9 @@ const GW = (() => {
   }
   /* Même règle que dfu.py : la partie inscriptible est celle qui ne tourne pas. */
   function runningSlot(l) {
-    const a = l.some(s => s.addr === K.KERNEL_B), b = l.some(s => s.addr === K.KERNEL_A || s.addr === 0x90430000);
+    const a = l.some(s => s.addr === K.KERNEL_B), full = l.some(s => s.addr === K.KERNEL_A), b = full || l.some(s => s.addr === 0x90430000);
     if (a && !b) return 'A';
-    if (b && !a) return 'B';
+    if (b && !a) return full ? 'B officiel' : 'B'; // un logiciel tiers n'a pas accès à l'autre emplacement
     return '?';
   }
   const covers = (l, from, to) => { let at = from; for (let moved = true; moved && at < to;) { moved = false; for (const s of l) if (s.ok && s.page === K.SECT && s.addr <= at && s.end > at) { at = s.end; moved = true; } } return at >= to; };
@@ -446,6 +462,7 @@ const GW = (() => {
       const l = await this.dfu.layout(), slot = runningSlot(l);
       this.log(`Connectée. Zones inscriptibles : ${l.map(s => hex(s.addr) + '–' + hex(s.end)).join(', ') || 'illisibles'}`);
       if (slot === 'B') throw new GwError('goldware-tourne');
+      if (slot === 'B officiel') throw new GwError('officiel-b');
       if (slot !== 'A' || !covers(l, K.USER, K.END)) throw new GwError('zones', JSON.stringify(l.map(s => hex(s.addr))));
       await this.dfu.toIdle();
       this.kernels = {};
@@ -454,8 +471,13 @@ const GW = (() => {
         const v = u32(h, 8) === K.M_KERNEL && u32(h, 28) === K.M_KERNEL ? ascii(h, 12, 8) : '';
         this.kernels[k] = v; this.log(`Noyau ${k} : ${v || 'illisible'}`);
       }
-      if (this.kernels.A !== K.EPSILON || this.kernels.B !== K.EPSILON) throw new GwError('epsilon', `noyau A ${this.kernels.A || '?'}, noyau B ${this.kernels.B || '?'}`);
+      // C'est le noyau A qui tourne et qui lancera Goldware : celui de B ne sert pas.
+      this.epsilon = this.kernels.A; this.fit = fitOf(this.epsilon);
+      if (!this.fit || this.fit === 'vieille') throw new GwError(this.fit ? 'epsilon-vieille' : 'epsilon', this.epsilon || 'illisible');
+      if (this.fit !== 'exacte') this.log(`Goldware sera adapté à la ${this.epsilon}.`);
     }
+    /* Les morceaux d'une version, prêts pour cette calculatrice */
+    parts(v) { return versionParts(v).map(p => p.kind === 'user' ? { ...p, data: withVersion(p.data, this.epsilon) } : p); }
     async sector(at, tick = () => {}) {
       if (!this.cache.has(at)) this.cache.set(at, await this.dfu.read(at, K.SECT, tick));
       return this.cache.get(at);
@@ -472,7 +494,10 @@ const GW = (() => {
       const at = async o => (await this.sector(K.APPS + Math.floor(o / K.SECT) * K.SECT, tick)).subarray(0, 64);
       const first = await at(0);
       if (u32(first, 0) === K.M_APP) total += Math.min(K.KEEP - K.APPS, Math.ceil(u32(first, 24) / K.SECT) * K.SECT);
-      const zone = await this.region(K.USER, K.APPS, tick);
+      let zone = await this.region(K.USER, K.APPS, tick);
+      // Un Goldware déjà adapté à une autre version est ramené à l'original pour être reconnu.
+      const wrote = ascii(zone, 4, 8);
+      if (u32(zone, 0) === K.M_USER && wrote !== K.EPSILON && fitOf(wrote)) { const back = withVersion(zone, K.EPSILON); if (await identifyUser(back, true) || has(back, 'GOLDWARE')) zone = back; }
       const user = userlandProblem(zone);
       let end = 0, apps = [];
       for (let o = 0; o < K.KEEP - K.APPS;) {
@@ -489,7 +514,7 @@ const GW = (() => {
         packZone = await this.region(K.APPS, K.APPS + top, tick);
         end = packZone.length; while (packZone[end - 1] === 255) end--;
       }
-      const f = { hasUser: !user, why: user, hasPack: end > 0, packNames: apps.map(o => appName(packZone, o)).filter(Boolean) };
+      const f = { hasUser: !user, why: user, stale: !user && wrote !== this.epsilon, hasPack: end > 0, packNames: apps.map(o => appName(packZone, o)).filter(Boolean) };
       if (f.hasUser) {
         f.userId = await identifyUser(zone, true);
         let n = f.userId?.size; if (!n) { n = zone.length; while (n > 4096 && zone[n - 1] === 255) n--; n = Math.min(zone.length, Math.ceil(n / 8) * 8); }
@@ -500,7 +525,7 @@ const GW = (() => {
     }
     /* Liste des blocs de 64 Kio à réécrire pour obtenir cette version. */
     async plan(v, progress = () => {}) {
-      const parts = versionParts(v), out = [];
+      const parts = this.parts(v), out = [];
       const total = parts.reduce((n, p) => n + Math.ceil(p.data.length / K.SECT) * K.SECT, 0); let done = 0;
       for (const p of parts) {
         assertWritable(p.addr, p.data.length);
@@ -517,7 +542,7 @@ const GW = (() => {
         const why = p.kind === 'user' ? userlandProblem(p.data) : p.kind === 'pack' ? packProblem(p.data) : null;
         if (why) throw new GwError(p.kind + '-refuse', why);
       }
-      const todo = await this.plan(v), parts = versionParts(v), W = 4;
+      const todo = await this.plan(v), parts = this.parts(v), W = 4;
       const total = todo.reduce((n, s) => n + s.data.length * (W + 1), 0) + parts.reduce((n, p) => n + p.data.length, 0);
       let done = 0; const step = (phase, w = 1, kind) => n => progress({ phase, kind, ratio: (done += n * w) / total });
       this.log(`${todo.length} bloc(s) de 64 Kio à écrire.`);
@@ -545,14 +570,15 @@ const GW = (() => {
       await this.dfu.leave(); this.log('Redémarrage sur Goldware demandé.');
       return todo.length;
     }
-    async relaunch() {
+    async relaunch(progress) {
       if (!this.found?.hasUser) throw new GwError('rien-a-lancer');
+      if (this.found.stale) return this.install({ user: this.found.user }, progress); // le logiciel officiel a changé depuis : seul l'en-tête est réécrit
       await this.dfu.leave(); this.log('Redémarrage sur Goldware demandé.');
     }
     close() { return this.dfu.close(); }
   }
 
-  return { K, GwError, Dfu, Session, parseDfuSe, buildDfuSe, sortFiles, userlandProblem, packProblem, identifyUser, identifyPack, versionParts, parseLayout, runningSlot, covers, sha256, appName, assertWritable, assertReadable, hex, u32, le32, same, USERS, PACKS };
+  return { K, GwError, Dfu, Session, parseDfuSe, buildDfuSe, sortFiles, userlandProblem, packProblem, identifyUser, identifyPack, versionParts, fitOf, withVersion, parseLayout, runningSlot, covers, sha256, appName, assertWritable, assertReadable, hex, u32, le32, same, USERS, PACKS };
 })();
 </script>
 <script>
@@ -585,7 +611,7 @@ class FakeCalc {
   }
   put(addr, data) { this.mem.set(data, addr - 0x90000000); return this; }
   get(addr, len) { return this.mem.slice(addr - 0x90000000, addr - 0x90000000 + len); }
-  layout() { return this.running === 'A' ? '@Flash/0x90030000/61*064Kg,64*064Kg' : '@Flash/0x90430000/61*064Kg'; }
+  layout() { return this.running === 'A' ? '@Flash/0x90030000/61*064Kg,64*064Kg' : this.running === 'B officiel' ? '@Flash/0x90000000/08*004Kg,01*032Kg,63*064Kg/0x90430000/61*064Kg' : '@Flash/0x90430000/61*064Kg'; }
   writable(o) { return this.running === 'A' ? o >= 0x30000 : o >= 0x430000; }
 
   async open() { if (this.faults.busy) throw new DOMException('Access denied.', 'SecurityError'); this.opened = true; }
@@ -640,7 +666,11 @@ class FakeCalc {
     if (setup.request !== 3) return { status: 'stall' };
     if (s.state === 6) s.state = 7; else if (s.state === 3) s.state = 4;
     const r = give([s.status, this.poll ?? 1, 0, 0, s.state, 0]);
-    if (s.state === 7) { this.left = s.ptr; this.gone = true; }
+    if (s.state === 7) { // comme le noyau officiel : il ne lance que ce qui est prévu pour sa version
+      this.left = s.ptr; this.gone = true;
+      const at = (o, n) => GW.u32(this.mem, s.ptr - 0x90000000 + o) === n, txt = o => String.fromCharCode(...this.mem.slice(o, o + 8)).replace(/\0.*$/s, '');
+      this.boot = !at(0, GW.K.M_USER) || !at(44, GW.K.M_USER) ? 'officiel' : txt(s.ptr - 0x90000000 + 4) === txt(12) ? 'goldware' : 'mise à jour demandée';
+    }
     else if (s.state === 4) {
       if (s.buf) { this._write(s.at - 0x90000000, s.buf); s.buf = null; }
       if (s.next !== null) { s.ptr = s.next; s.next = null; }
@@ -839,7 +869,7 @@ const label = v => v.name || (!v.pack ? (v.userId ? 'Goldware ' + v.userId.id : 
 /* sure : installable d'un clic. Sinon, on demande une confirmation. */
 function trust(v) {
   if (v.demo) return { sure: true, text: 'Version inventée pour la démo.' };
-  if (v.userId && v.packId && v.userId.pack === v.packId.id) return { sure: true, text: v.userId.id === 'HB18' ? 'Dernière version stable, déjà testée sur ta calculatrice.' : 'Déjà testée sur ta calculatrice.' };
+  if (v.userId && v.packId && v.userId.pack === v.packId.id) return { sure: true, text: v.userId.id === 'HB18' ? 'Dernière version stable, déjà testée sur une N0120.' : 'Déjà testée sur une N0120.' };
   if (v.userId && !v.pack) return { sure: true, text: 'Sans les jeux : ceux de la calculatrice ne changent pas.' };
   if (v.userId && v.packId) return { sure: false, text: `Ces deux fichiers n’ont jamais été testés ensemble : ${v.userId.id} va avec les Jeux ${v.userId.pack}.` };
   if (v.userId) return { sure: false, text: 'Je reconnais Goldware, mais pas ce fichier de jeux.' };
@@ -902,7 +932,9 @@ const MSG = {
   'pas-numworks': ['Ce n’est pas elle', 'Choisis « NumWorks Calculator ».', 'branche'],
   'modele': ['Ce n’est pas une N0120', 'Goldware ne va que sur ce modèle. Rien n’a été écrit.', 'branche'],
   'goldware-tourne': ['Goldware est en marche', 'Appuie d’abord sur RESET.'],
-  'epsilon': ['Version officielle inconnue', 'Il faut la 24.5.0. Rien n’a été écrit.'],
+  'epsilon': ['Version officielle inconnue', 'Version lue : {d}. Goldware va de la 23.2 à la 26. Rien n’a été écrit.'],
+  'epsilon-vieille': ['Mets-la à jour d’abord', 'Elle a la {d}, trop ancienne. Fais la mise à jour sur my.numworks.com, puis reviens.'],
+  'officiel-b': ['Pas possible sur celle-ci', 'Son logiciel officiel occupe la place de Goldware. Rien n’a été écrit.'],
   'zones': ['État inconnu', 'Débranche-la et recommence. Rien n’a été écrit.'],
   'pas-prete': ['Pas encore prête', 'Débranche-la, puis rebranche-la.', 'branche'],
   'perdue': ['Connexion coupée', 'Pas de dégât. On reprend où ça s’est arrêté.'],
@@ -920,7 +952,7 @@ const MSG = {
   'user-refuse': ['Goldware incompatible', ''],
   'pack-refuse': ['Jeux incompatibles', ''],
 };
-const explain = e => { const m = MSG[e.code] || ['Erreur inattendue', 'Débranche-la, puis recommence. Le journal est dans l’aide.']; return { code: e.code || e.name, title: m[0], text: m[1], to: m[2] || 'reset', detail: e.detail || e.message || '' }; };
+const explain = e => { const m = MSG[e.code] || ['Erreur inattendue', 'Débranche-la, puis recommence. Le journal est dans l’aide.']; return { code: e.code || e.name, title: m[0], text: m[1].replace('{d}', e.detail), to: m[2] || 'reset', detail: e.detail || e.message || '' }; };
 
 /* ---------- Actions ---------- */
 const narrow = matchMedia('(max-width:819px)'), touch = matchMedia('(pointer:coarse)').matches, framed = self !== top;
@@ -980,7 +1012,8 @@ async function install() {
 }
 async function relaunch() {
   if (S.busy) return; await hold(true);
-  try { await S.session.relaunch(); await hold(false); await S.session.close(); go('fini', { session: null }); } catch (e) { await hold(false); await fail(e); }
+  if (S.found.stale) { go('ecriture'); t0 = performance.now(); scene.ratio(0); }
+  try { await S.session.relaunch(p => progress(p.ratio)); await hold(false); await S.session.close(); go('fini', { session: null }); } catch (e) { await hold(false); await fail(e); }
 }
 async function saveCopy(f) {
   const v = await makeVersion({ user: f.user, pack: f.pack || null, keep: null }, 'calculatrice', { user: f.userId, pack: f.packId || null });
@@ -1046,10 +1079,14 @@ function panel() {
   }
   // pret : la page propose elle-même la bonne action
   const same = v && S.todo && !S.todo.length, known = f.hasUser && (S.demo || f.userId), t = v && trust(v), more = [];
+  // Ce qui n'a jamais été essayé demande une confirmation
+  const ver = S.session?.epsilon, near = S.session?.fit === 'voisine';
+  const main = (id, text, why) => (S.session?.fit === 'proche' ? `<p class="note">Je l’adapte à sa version, la ${esc(ver)}.</p>` : '') + (why.length ? why.map(w => `<p class="bad">${esc(w)}</p>`).join('') + '<label class="check"><input type="checkbox" id="sure"><span>Je veux essayer</span></label>' : '') + `<button id="${id}" class="main" ${why.length ? 'disabled' : ''}>${text}</button>`;
+  const never = near ? [`Elle a la ${ver}. Goldware n’y a jamais été essayé. Si ça plante, RESET remet le logiciel officiel.`] : [];
   let out;
-  if (same || (!v && known)) out = h1('Goldware est dedans') + lead(esc(same ? label(v) : foundName(f))) + btn('relaunch', 'Relancer', 'main');
+  if (same || (!v && known)) out = h1('Goldware est dedans') + lead(esc(same ? label(v) : foundName(f))) + main('relaunch', 'Relancer', f.stale ? never : []);
   else if (v) {
-    out = h1('Tout est prêt') + lead(esc(label(v))) + (t.sure ? '' : `<p class="bad">${esc(t.text)}</p><label class="check"><input type="checkbox" id="sure"><span>L’installer quand même</span></label>`) + `<button id="install" class="main" ${t.sure ? '' : 'disabled'}>Installer</button>`;
+    out = h1('Tout est prêt') + lead(esc(label(v))) + main('install', 'Installer', [...(t.sure ? [] : [t.text]), ...never]);
     if (known) more.push(btn('relaunch', 'Relancer celui qui est dedans'));
   } else {
     out = h1('Ajoute Goldware') + dropzone('add') + fileErr();
@@ -1081,7 +1118,7 @@ function render() {
   on('next', () => go('branche', { back: false })); on('connect', connect); on('install', install); on('relaunch', relaunch);
   on('yes', () => go('bravo')); on('no', () => restart('branche', true)); on('again', () => restart(S.err?.to)); on('change', dv);
   on('copy', async () => { await saveCopy(S.found); await replan(); render(); }); on('add', pick); on('add2', pick); on('demo2', startDemo); on('dl', () => download(S.versions.find(x => x.id === S.saved)));
-  if ($('sure')) $('sure').onchange = e => { $('install').disabled = !e.target.checked; };
+  if ($('sure')) $('sure').onchange = e => { $('panel').querySelector('.main').disabled = !e.target.checked; };
 }
 $('openaide').onclick = () => $('daide').showModal();
 for (const d of document.querySelectorAll('dialog')) d.onclick = e => { if (e.target === d) d.close(); };
