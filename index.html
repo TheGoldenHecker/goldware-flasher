@@ -67,7 +67,11 @@ dialog form{gap:12px;display:flex;justify-content:space-between;align-items:cent
 .v .row{margin:6px 0 0 34px;gap:4px 16px}
 code{background:#2a2110;padding:1px 5px;border-radius:5px;overflow-wrap:anywhere;font-size:.92em}
 pre{background:#0b0906;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:13px;overflow:auto;max-height:240px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px}
-#copylog{margin-bottom:14px}#demoline{margin:18px 0 0}#demo{margin-top:16px}
+#djournal .filej{margin-bottom:14px}
+.souci{margin:14px 0 0;color:var(--mute);font-size:16px}.souci .second{margin:8px 0 14px}.copied{display:block;margin:10px 0 0}.main+.copied{margin:0 0 14px}
+.picks{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px;max-width:520px}.picks button{font-size:16px;padding:8px 14px;border-radius:23px}.picks [aria-pressed=true]{background:var(--gold);border-color:var(--gold);color:#1a1206;font-weight:700}
+#mots{display:block;width:100%;max-width:420px;min-height:50px;margin:0 0 14px;padding:10px 14px;font:inherit;color:var(--ink);background:#1b160c;border:1px solid var(--line);border-radius:12px}#mots::placeholder{color:var(--mute);opacity:1}
+#demoline{margin:18px 0 0}#demo{margin-top:16px}
 #dropping{position:fixed;inset:12px;z-index:9;display:grid;place-items:center;text-align:center;padding:24px;font-size:28px;font-weight:700;border:4px dashed #1a1206;border-radius:24px;background:#e6b830;color:#1a1206}
 @media(max-width:430px){header .w{max-width:30vw}}
 @media(min-width:820px) and (max-width:960px){header .w{max-width:14vw}}
@@ -98,6 +102,7 @@ pre{background:#0b0906;border:1px solid var(--line);border-radius:8px;padding:10
 
 <dialog id="dversions" aria-labelledby="tv"><form method="dialog"><h2 id="tv">Versions</h2><button class="x" aria-label="Fermer">×</button></form><div id="versions"></div></dialog>
 <dialog id="daide" aria-labelledby="ta"><form method="dialog"><h2 id="ta">Aide</h2><button class="x" aria-label="Fermer">×</button></form>
+  <p class="souci">Un souci ? <button class="copyj second">Copier le journal</button></p>
   <details><summary>Elle n’apparaît pas dans la liste</summary>
     <p>Essaie un autre câble : certains ne font que charger. Ferme aussi les autres onglets et programmes qui lui parlent, comme le site de NumWorks.</p></details>
   <details><summary>Quelle version officielle faut-il ?</summary>
@@ -108,12 +113,101 @@ pre{background:#0b0906;border:1px solid var(--line);border-radius:8px;padding:10
     <p>Sur le PC, dans <code>Goldware\flasher\versions</code>. Dépose le dossier d’une version sur la page, ou choisis ses deux fichiers : <code>.B.dfu</code> et <code>.slotB.bin</code>. Si Goldware est encore dans la calculatrice, tu n’en as pas besoin.</p></details>
   <details><summary>Est-ce risqué ?</summary>
     <p>La page n’écrit que dans la partie réservée à Goldware. Le logiciel officiel n’est jamais modifié : RESET y revient toujours. Tout est relu après écriture, et rien n’est envoyé sur Internet.</p></details>
-  <details><summary>Journal technique</summary><pre id="log"></pre><button id="copylog">Copier le journal</button></details>
+  <details id="djournal"><summary>Journal technique</summary>
+    <p>Les détails de la page, de l’USB et de la calculatrice, sans son numéro de série. Il reste ici : rien ne part tout seul.</p><pre id="log" tabindex="0"></pre><button class="filej">Prendre le fichier</button></details>
   <p id="demoline"><button id="demo">Essayer la démo</button></p>
-  <p class="note">Outil personnel pour la N0120, sans lien avec NumWorks. Aucun logiciel n’est fourni avec cette page.</p>
+  <p class="note">Outil personnel pour la N0120, sans lien avec NumWorks. Aucun logiciel n’est fourni avec cette page. <span id="build"></span></p>
 </dialog>
 <div id="dropping" hidden>Dépose ici</div>
 <input type="file" id="file" multiple hidden>
+<script>
+'use strict';
+/* Journal de debug. Il note tout ce qui sert à comprendre une panne à distance : la personne le copie, on le lit.
+ * Il reste dans ce navigateur (les dernières visites sont gardées, au cas où la page est fermée ou rechargée) et rien
+ * n'est envoyé. Ni numéro de série, ni dossier de l'ordinateur. Chargé en premier, pour voir aussi les erreurs des autres scripts. */
+const Journal = (() => {
+  const MAX = 3000, HEAD = 200, PRE = 'goldware-journal:', LIMIT = 60000, start = new Date(), id = PRE + start.getTime() + Math.random().toString(36).slice(2, 5);
+  const lines = [], old = []; let lost = 0, used = false, timer = 0, store = null;
+  try { store = localStorage; } catch { /* aperçu : pas de stockage */ }
+  const pad = (n, k = 2) => String(n).padStart(k, '0');
+  const clock = d => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+  const day = d => `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${clock(d).slice(0, 8)}`;
+  /* Un fichier ouvert à la main a une adresse qui contient le nom de session de la personne. */
+  const clean = s => String(s).replace(/file:\/\/[^\s)'"]*\//g, 'fichier:').slice(0, 6000);
+  const err = e => e && e.stack ? (e.stack.includes(e.message) ? '' : `${e.name} : ${e.message}\n`) + e.stack.split('\n').slice(0, 8).join('\n') : e && e.name ? `${e.name} : ${e.message}` : String(e);
+
+  const api = { summary: () => [], lines, log, err, used() { used = true; }, save, text, copy, file };
+  function log(t) {
+    lines.push(clock(new Date()) + '  ' + clean(t));
+    if (lines.length > MAX) { lines.splice(HEAD, 1); lost++; }
+    if (!timer) timer = setTimeout(save, 400);
+  }
+  function snap() { let s = []; try { s = api.summary().filter(x => x[1]).map(([k, v]) => [k, clean(v)]); } catch (e) { s = [['Résumé impossible', err(e)]]; } return { at: start.getTime(), summary: s, lines, lost, used }; }
+  function save() {
+    clearTimeout(timer); timer = 0; if (!store) return;
+    const s = JSON.stringify(snap());
+    try { store.setItem(id, s); } catch { try { for (const k of Object.keys(store)) if (k.startsWith(PRE) && k !== id) store.removeItem(k); store.setItem(id, s); } catch { store = null; log('Le journal ne peut pas être gardé : stockage plein ou coupé'); } }
+  }
+  // Visites précédentes : seulement celles où l'on a essayé quelque chose, sur 14 jours, trois au plus.
+  if (store) try {
+    for (const k of Object.keys(store).filter(k => k.startsWith(PRE)).sort().reverse()) {
+      let v = null; try { v = JSON.parse(store.getItem(k)); } catch { /* illisible */ }
+      if (v && v.used && Date.now() - v.at < 12096e5 && old.length < 3) old.push(v); else store.removeItem(k);
+    }
+  } catch { /* stockage coupé */ }
+
+  const block = v => [...v.summary.map(([k, x]) => k + ' : ' + x), '', ...v.lines.slice(0, HEAD), ...(v.lost ? [`(${v.lost} lignes retirées ici)`] : []), ...v.lines.slice(HEAD)].join('\n');
+  async function text() {
+    if (navigator.usb) { // ce qui est branché à cet instant
+      const list = await Promise.race([navigator.usb.getDevices().catch(e => err(e)), new Promise(ok => setTimeout(ok, 500, 'pas de réponse'))]);
+      log('Au moment de la copie, appareils autorisés et branchés : ' + (Array.isArray(list) ? list.length + list.map(d => ` ; ${d.productName || '?'}, ${d.opened ? 'ouvert' : 'fermé'}${typeof GW === 'undefined' ? '' : ', emplacement ' + GW.whoRuns(d)}`).join('') : list));
+    }
+    let out = `JOURNAL GOLDWARE FLASHER\nCopié le : ${day(new Date())} (${Intl.DateTimeFormat().resolvedOptions().timeZone || '?'})\n` + block(snap());
+    for (const v of old) { const more = `\n\n===== VISITE PRÉCÉDENTE, ${day(new Date(v.at))} =====\n` + block(v); if (out.length + more.length > LIMIT) { out += `\n\n(visite du ${day(new Date(v.at))} non copiée : trop longue)`; continue; } out += more; }
+    return out + '\n\nFIN DU JOURNAL\n';
+  }
+  async function copy() {
+    const t = await text();
+    try { await navigator.clipboard.writeText(t); return true; } catch (e) { log('Copie directe refusée : ' + err(e).split('\n')[0]); }
+    const a = document.createElement('textarea'); a.value = t; a.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; // dans la fenêtre ouverte, sinon il ne prend pas la main
+    (document.querySelector('dialog[open]') || document.body).append(a); a.select(); let ok = false; try { ok = document.execCommand('copy'); } catch { /* refusé aussi */ } a.remove(); return ok;
+  }
+  async function file(phone) {
+    const d = new Date(), f = new File([await text()], `journal-goldware-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}h${pad(d.getMinutes())}.txt`, { type: 'text/plain' });
+    if (phone && navigator.canShare?.({ files: [f] })) try { return await navigator.share({ files: [f] }); } catch (e) { if (e.name === 'AbortError') return; log('Partage refusé : ' + err(e).split('\n')[0]); }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+
+  /* ---------- Ce que la page subit ---------- */
+  addEventListener('error', e => { if (e.message) { used = true; log(`ERREUR DE LA PAGE : ${e.message} (${e.filename}:${e.lineno}:${e.colno})\n${e.error ? err(e.error) : ''}`); save(); } });
+  addEventListener('unhandledrejection', e => { used = true; log('ERREUR NON TRAITÉE : ' + err(e.reason)); save(); });
+  addEventListener('securitypolicyviolation', e => log(`Bloqué par la page : ${e.violatedDirective} ${e.blockedURI}`));
+  for (const k of ['error', 'warn']) { const was = console[k]; console[k] = (...a) => { log(`Console (${k}) : ` + a.map(err).join(' ')); was.apply(console, a); }; }
+  document.addEventListener('visibilitychange', () => { log(document.hidden ? 'Page cachée (autre appli, autre onglet ou écran éteint)' : 'Page revenue à l’écran'); save(); });
+  for (const [t, m] of [['online', 'Réseau revenu'], ['offline', 'Réseau perdu'], ['pagehide', 'Page fermée ou quittée']]) addEventListener(t, () => { log(m); save(); });
+  for (const [t, m] of [['freeze', 'Page gelée par le navigateur'], ['resume', 'Page réveillée']]) document.addEventListener(t, () => { log(m); save(); });
+  document.addEventListener('click', e => {
+    const b = e.target.closest?.('button,summary,a,input'); if (!b) return;
+    log(`Clic : ${b.type === 'checkbox' ? 'case ' + (b.checked ? 'cochée' : 'décochée') : b.type === 'radio' ? 'version choisie' : '« ' + (b.getAttribute('aria-label') || b.textContent || b.placeholder || b.type).trim().replace(/\s+/g, ' ').slice(0, 70) + ' »'}${b.id ? ' (' + b.id + ')' : ''}`);
+  }, true);
+  let beat = performance.now(); setInterval(() => { const n = performance.now(), gap = n - beat; beat = n; if (gap > 4000) log(`Page à l’arrêt pendant ${(gap / 1000).toFixed(1)} s (${document.hidden ? 'cachée' : 'visible'})`); }, 1000);
+
+  /* ---------- Où l'on est ---------- */
+  api.env = async build => {
+    const n = navigator, s = screen, q = m => matchMedia(m).matches; let hi = {}, disk = '';
+    log(`Page ${build}, ouverte le ${day(start)} : ${location.protocol === 'file:' ? 'fichier ouvert à la main' : location.origin + location.pathname}, ${q('(display-mode:standalone)') ? 'appli installée' : 'onglet'}${self !== top ? ', dans un cadre' : ''}, https ou local : ${isSecureContext ? 'oui' : 'non'}, copie hors connexion : ${n.serviceWorker?.controller ? 'active' : 'non'}`);
+    log('Navigateur : ' + n.userAgent);
+    log(`Écran ${s.width}×${s.height} ×${devicePixelRatio}, fenêtre ${innerWidth}×${innerHeight}, tactile ${n.maxTouchPoints}, langue ${n.language}, animations réduites : ${q('(prefers-reduced-motion:reduce)') ? 'oui' : 'non'}, ${n.hardwareConcurrency || '?'} cœurs, ${n.deviceMemory || '?'} Go, réseau : ${n.onLine ? 'oui' : 'non'}`);
+    const p = document.permissionsPolicy || document.featurePolicy;
+    log(`USB dans ce navigateur : ${n.usb ? 'oui' : 'NON'}${p ? ', autorisé pour la page : ' + (p.allowsFeature('usb') ? 'oui' : 'NON') : ''}, écran gardé allumé : ${n.wakeLock ? 'possible' : 'impossible'}, visites précédentes gardées : ${old.length}`);
+    try { hi = await n.userAgentData?.getHighEntropyValues(['platformVersion', 'model', 'architecture', 'bitness', 'fullVersionList']) || {}; } catch (e) { log('Détails du navigateur refusés : ' + e.name); }
+    try { const e = await n.storage?.estimate?.(); if (e) disk = `Stockage : ${(e.usage / 1048576).toFixed(1)} Mo utilisés sur ${Math.round(e.quota / 1048576)} Mo, protégé : ${await n.storage.persisted?.() ? 'oui' : 'non'}`; } catch { /* facultatif */ }
+    api.device = hi.platform ? `${(hi.fullVersionList || []).filter(b => !/not.?a.?brand/i.test(b.brand)).map(b => b.brand + ' ' + b.version).join(', ')}, ${hi.platform} ${hi.platformVersion || ''}${hi.model ? ', ' + hi.model : ''}, ${hi.architecture || '?'} ${hi.bitness || ''}` : n.userAgent;
+    log('Appareil : ' + api.device); if (disk) log(disk);
+  };
+  return api;
+})();
+</script>
 <script>
 'use strict';
 /* Goldware Flasher (web) : moteur USB.
@@ -156,6 +250,34 @@ const GW = (() => {
   const has = (d, word) => { const w = [...word].map(x => x.charCodeAt(0)); for (let i = d.indexOf(w[0]); i >= 0; i = d.indexOf(w[0], i + 1)) if (w.every((c, k) => d[i + k] === c)) return true; return false; };
   const same = (a, b) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
   const allFF = b => { for (let i = 0; i < b.length; i++) if (b[i] !== 255) return false; return true; };
+  /* ---------- Pour le journal ---------- */
+  const bytes = (b, n = 16) => [...b.subarray(0, n)].map(x => x.toString(16).padStart(2, '0')).join(' ') + (b.length > n ? ' …' : '');
+  const REQ = { 1: 'DNLOAD', 2: 'UPLOAD', 3: 'GETSTATUS', 4: 'CLRSTATUS', 5: 'GETSTATE', 6: 'ABORT' };
+  const STATE = ['appIDLE', 'appDETACH', 'dfuIDLE', 'dfuDNLOAD-SYNC', 'dfuDNBUSY', 'dfuDNLOAD-IDLE', 'dfuMANIFEST-SYNC', 'dfuMANIFEST', 'dfuMANIFEST-WAIT-RESET', 'dfuUPLOAD-IDLE', 'dfuERROR'];
+  const STATUS = ['OK', 'errTARGET', 'errFILE', 'errWRITE', 'errERASE', 'errCHECK_ERASED', 'errPROG', 'errVERIFY', 'errADDRESS', 'errNOTDONE', 'errFIRMWARE', 'errVENDOR', 'errUSBR', 'errPOR', 'errUNKNOWN', 'errSTALLEDPKT'];
+  const named = (list, n) => `${n} (${list[n] || '?'})`;
+  const secs = t => ((performance.now() - t) / 1000).toFixed(1) + ' s';
+  /* Regroupe des adresses de blocs qui se suivent : 0x90410000 à 0x90450000 */
+  const ranges = list => { const out = []; for (const a of [...list].sort((x, y) => x - y)) { const l = out[out.length - 1]; if (l && l[1] + K.SECT === a) l[1] = a; else out.push([a, a]); } return out.map(([a, b]) => a === b ? hex(a) : `${hex(a)} à ${hex(b)}`).join(', ') || 'aucun'; };
+  /* Ce qui diffère entre l'attendu et le relu : de quoi distinguer câble, effacement raté et écriture ignorée */
+  function diffText(want, got) {
+    let n = 0, first = -1, up = 0, down = 0;
+    for (let i = 0; i < want.length; i++) if (want[i] !== got[i]) { if (first < 0) first = i; n++; if (~want[i] & got[i]) up++; if (want[i] & ~got[i]) down++; }
+    if (!n) return 'aucune différence';
+    const o = first & ~15; return `${n} octet(s) sur ${want.length}, premier à +0x${first.toString(16)} ; attendu ${bytes(want.subarray(o, o + 16))} ; relu ${bytes(got.subarray(o, o + 16))} ; bits restés à 1 : ${up}, bits en trop à 0 : ${down}${allFF(got) ? ' ; tout est vide' : ''}`;
+  }
+  /* Descripteurs USB. Le numéro de série n'est jamais écrit : il identifie la calculatrice de quelqu'un. */
+  function describe(d) {
+    const h4 = n => (n >>> 0).toString(16).padStart(4, '0'), cfg = d.configuration ? [d.configuration] : d.configurations || [];
+    const alts = cfg.flatMap(c => (c.interfaces || []).flatMap(i => (i.alternates || [i.alternate]).map(a => `cfg ${c.configurationValue} if ${i.interfaceNumber} alt ${a.alternateSetting} classe ${a.interfaceClass}/${a.interfaceSubclass}/${a.interfaceProtocol} ${a.interfaceName ? '« ' + a.interfaceName + ' »' : 'sans nom'}`)));
+    return [`Appareil USB ${h4(d.vendorId)}:${h4(d.productId)}, modèle n${h4(d.deviceVersionMajor << 8 | d.deviceVersionMinor << 4 | d.deviceVersionSubminor)}, USB ${d.usbVersionMajor ?? '?'}.${d.usbVersionMinor ?? '?'}, classe ${d.deviceClass ?? '?'}, ${d.manufacturerName || 'fabricant absent'}, ${d.productName || 'nom absent'}, série ${d.serialNumber ? 'présente (masquée)' : 'absente'}, ${d.opened ? 'ouvert' : 'fermé'}`,
+      ...(alts.length ? alts : ['interfaces non lisibles avant ouverture']).map(a => '  ' + a)];
+  }
+  /* Quel logiciel tourne, d'après les descripteurs seuls : sans ouvrir l'appareil */
+  function whoRuns(d) {
+    const cfg = d.configuration || d.configurations?.[0], a = cfg?.interfaces?.find(i => i.interfaceNumber === 0)?.alternates?.find(x => x.alternateSetting === 0);
+    return a?.interfaceName ? runningSlot(parseLayout(a.interfaceName)) : '?';
+  }
   const sha256 = async b => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('');
 
   /* ---------- Garde-fous d'adresses ---------- */
@@ -312,8 +434,37 @@ const GW = (() => {
     const t = performance.now() + ms; while (performance.now() < t); return null;
   };
 
+  const RING = 48;
   class Dfu {
-    constructor(dev, log = () => {}) { this.dev = dev; this.log = log; this.dead = null; this.timeout = 30000; this.minWait = 1; }
+    constructor(dev, log = () => {}) { this.dev = dev; this.log = log; this.dead = null; this.timeout = 30000; this.minWait = 1; this.ring = []; this.n = 0; this.stats = {}; this.slow = 0; this.t0 = performance.now(); }
+    /* Garde les derniers échanges USB, à recopier dans le journal si quelque chose casse. */
+    async _io(what, dir, request, value, len, sent, send) {
+      const t = performance.now(), rec = { n: ++this.n, at: t - this.t0, what, dir, request, value, len, sent: sent && sent.slice(0, 12), res: 'sans réponse' };
+      this.ring[(rec.n - 1) % RING] = rec;
+      try {
+        const r = await this._guard(send, what);
+        rec.res = r.status + (dir === 'out' ? ` ${r.bytesWritten ?? 0} o` : r.data ? ` ${r.data.byteLength} o` : ''); if (r.data) rec.got = new Uint8Array(r.data.buffer, r.data.byteOffset, Math.min(12, r.data.byteLength)).slice();
+        return r;
+      } catch (e) { rec.res = `${e.code || e.name} ${e.detail || e.message}`; throw e; }
+      finally {
+        rec.ms = performance.now() - t; const k = this.stats[dir + ' ' + (REQ[request] || request)] ||= { n: 0, ms: 0, max: 0, bytes: 0 };
+        k.n++; k.ms += rec.ms; k.max = Math.max(k.max, rec.ms); k.bytes += sent ? sent.length : rec.got ? len : 0;
+        if (rec.ms > 1500 && this.slow++ < 20) this.log(`Échange USB lent : ${Math.round(rec.ms)} ms (${what})`);
+      }
+    }
+    statsText() { return `Échanges USB : ${this.n} en ${secs(this.t0)}` + Object.entries(this.stats).map(([k, v]) => ` ; ${k} ${v.n} × ${(v.ms / v.n).toFixed(1)} ms (max ${Math.round(v.max)}), ${v.bytes} o`).join(''); }
+    /* Tout ce qu'on sait du dialogue USB au moment d'un arrêt. N'envoie qu'un GETSTATE, sans effet, et seulement si le dialogue marche encore. */
+    async report() {
+      const out = [this.statsText(), `Dialogue ${this.dead ? 'arrêté : ' + this.dead : 'encore ouvert'}`];
+      const last = this.ring.slice().sort((a, b) => a.n - b.n);
+      if (!this.dead && this.dev.opened) {
+        const probe = this.dev.controlTransferIn({ requestType: 'class', recipient: 'interface', request: GETSTATE, value: 0, index: 0 }, 1).then(r => r.status === 'ok' && r.data?.byteLength ? named(STATE, r.data.getUint8(0)) : r.status, e => `${e.name} ${e.message}`);
+        out.push('État DFU après l’arrêt : ' + await Promise.race([probe, new Promise(ok => setTimeout(ok, 800, 'pas de réponse'))]));
+      }
+      if (last.length) out.push(`${last.length} derniers échanges (n°, instant, sens, valeur, envoyé, reçu, durée) :`);
+      for (const r of last) out.push(`  ${r.n} +${(r.at / 1000).toFixed(3)}s ${r.dir} ${REQ[r.request] || 'std ' + r.request} v=${r.value} l=${r.len}${r.sent ? ' [' + bytes(r.sent) + ']' : ''} → ${r.res}${r.got ? ' [' + bytes(r.got) + ']' : ''} ${r.ms === undefined ? 'en cours' : r.ms.toFixed(1) + ' ms'} · ${r.what}`);
+      return out;
+    }
     async _guard(promise, what) {
       if (this.dead) throw new GwError(this.dead, what);
       let timer;
@@ -325,13 +476,13 @@ const GW = (() => {
       } finally { clearTimeout(timer); }
     }
     async in(request, value, len, what) {
-      const r = await this._guard(() => this.dev.controlTransferIn({ requestType: 'class', recipient: 'interface', request, value, index: 0 }, len), what);
+      const r = await this._io(what, 'in', request, value, len, null, () => this.dev.controlTransferIn({ requestType: 'class', recipient: 'interface', request, value, index: 0 }, len));
       if (r.status !== 'ok' || !r.data) throw new GwError('refus-usb', `${what} : ${r.status}`);
       return new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength);
     }
     async out(request, value, data, what) {
       const setup = { requestType: 'class', recipient: 'interface', request, value, index: 0 };
-      const r = await this._guard(() => data ? this.dev.controlTransferOut(setup, data) : this.dev.controlTransferOut(setup), what);
+      const r = await this._io(what, 'out', request, value, data ? data.length : 0, data, () => data ? this.dev.controlTransferOut(setup, data) : this.dev.controlTransferOut(setup));
       if (r.status !== 'ok' || (data && r.bytesWritten !== data.length)) throw new GwError('refus-usb', `${what} : ${r.status}`);
     }
     async status(what = 'état') {
@@ -342,31 +493,34 @@ const GW = (() => {
     abort() { return this.out(ABORT, 0, null, 'annulation'); }
 
     async open() {
-      const d = this.dev;
+      const d = this.dev, t = performance.now(); let at = 'ouverture';
       try {
-        await d.open();
+        await d.open(); at = 'configuration';
         if (!d.configuration) await d.selectConfiguration(1);
-        await d.claimInterface(0);
-        await d.selectAlternateInterface(0, 0); // 0 = @Flash, 1 = @SRAM
-      } catch (e) { this.dead = 'occupee'; throw new GwError('occupee', `${e.name} : ${e.message}`); }
+        at = 'réservation de l’interface'; await d.claimInterface(0);
+        at = 'choix de @Flash'; await d.selectAlternateInterface(0, 0); // 0 = @Flash, 1 = @SRAM
+      } catch (e) { this.dead = 'occupee'; throw new GwError('occupee', `${at} : ${e.name} : ${e.message}`); }
+      this.log(`Appareil ouvert et réservé en ${Math.round(performance.now() - t)} ms`);
     }
     /* Remet l'interface au repos. GETSTATE ne déclenche rien côté calculatrice, contrairement à GETSTATUS. */
     async toIdle() {
       let st;
       try { st = (await this.in(GETSTATE, 0, 1, 'état initial'))[0]; }
       catch (e) { if (e.code !== 'refus-usb') throw e; st = (await this.status('état initial')).state; }
+      this.log('État DFU au départ : ' + named(STATE, st));
       if (st === UPIDLE || st === DNIDLE) { await this.abort(); st = (await this.status('état initial')).state; }
-      if (st !== IDLE) { this.dead = 'pas-prete'; throw new GwError('pas-prete', `état DFU ${st}`); }
+      if (st !== IDLE) { this.dead = 'pas-prete'; throw new GwError('pas-prete', `état DFU ${named(STATE, st)}`); }
     }
     async layout() {
       const alts = this.dev.configuration.interfaces.find(i => i.interfaceNumber === 0)?.alternates || [];
       let name = alts.find(a => a.alternateSetting === 0)?.interfaceName;
-      if (!name) name = await this._rawInterfaceName();
+      const direct = !!name; if (!name) name = await this._rawInterfaceName();
+      this.log(`Zones annoncées${direct ? '' : ' (relues dans les descripteurs)'} : ${name || 'rien'}`); this.zones = name || '';
       return parseLayout(name || '');
     }
     async _rawInterfaceName() { // certains Chrome ne donnent pas interfaceName : on relit les descripteurs
       const get = async (value, index, len) => {
-        const r = await this._guard(() => this.dev.controlTransferIn({ requestType: 'standard', recipient: 'device', request: 6, value, index }, len), 'descripteur');
+        const r = await this._io('descripteur', 'in', 6, value, len, null, () => this.dev.controlTransferIn({ requestType: 'standard', recipient: 'device', request: 6, value, index }, len));
         return r.status === 'ok' && r.data ? new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength) : new Uint8Array(0);
       };
       const c = await get(0x200, 0, 255);
@@ -386,7 +540,7 @@ const GW = (() => {
         const w = spin(Math.max(this.minWait, s.poll)); if (w) await w;
         s = await this.status(what);
       } while (s.state === BUSY && !s.status && performance.now() < until);
-      if (s.state !== DNIDLE || s.status) { this.dead = onBad; throw new GwError(onBad, `${what} : état ${s.state}, erreur ${s.status}`); }
+      if (s.state !== DNIDLE || s.status) { this.dead = onBad; throw new GwError(onBad, `${what} : état ${named(STATE, s.state)}, erreur ${named(STATUS, s.status)}`); }
     }
     setAddress(addr) { return this._exec(0, new Uint8Array([0x21, ...le32(addr)]), `adresse ${hex(addr)}`); }
     async read(addr, len, tick = () => {}) {
@@ -422,7 +576,8 @@ const GW = (() => {
     async leave() {
       await this.setAddress(K.USER);
       await this.out(DN, 2, null, 'redémarrage');
-      try { await this.status('redémarrage'); } catch { /* elle se débranche toute seule : normal */ }
+      try { const s = await this.status('redémarrage'); this.log(`Réponse au départ : état ${named(STATE, s.state)}, erreur ${named(STATUS, s.status)}`); }
+      catch (e) { this.log(`Départ : elle a coupé la liaison (${e.detail || e.message}), c’est normal`); }
       this.dead = 'partie';
     }
     async close() { try { await this.dev.close(); } catch { /* déjà partie */ } }
@@ -458,9 +613,10 @@ const GW = (() => {
       const d = this.dev, bcd = d.deviceVersionMajor << 8 | d.deviceVersionMinor << 4 | d.deviceVersionSubminor;
       if (d.vendorId !== K.VID || d.productId !== K.PID) throw new GwError('pas-numworks', `${hex(d.vendorId)}:${hex(d.productId)}`);
       if (bcd !== K.BCD) throw new GwError('modele', 'n' + bcd.toString(16).padStart(4, '0'));
+      for (const t of describe(d)) this.log(t);
       await this.dfu.open();
-      const l = await this.dfu.layout(), slot = runningSlot(l);
-      this.log(`Connectée. Zones inscriptibles : ${l.map(s => hex(s.addr) + '–' + hex(s.end)).join(', ') || 'illisibles'}`);
+      const l = await this.dfu.layout(), slot = this.slot = runningSlot(l);
+      this.log(`Logiciel en marche : emplacement ${slot}. Zones inscriptibles : ${l.map(s => hex(s.addr) + '–' + hex(s.end) + (s.ok ? '' : ' (lecture seule)')).join(', ') || 'illisibles'}`);
       if (slot === 'B') throw new GwError('goldware-tourne');
       if (slot === 'B officiel') throw new GwError('officiel-b');
       if (slot !== 'A' || !covers(l, K.USER, K.END)) throw new GwError('zones', JSON.stringify(l.map(s => hex(s.addr))));
@@ -469,12 +625,12 @@ const GW = (() => {
       for (const [k, at] of [['A', K.KERNEL_A], ['B', K.KERNEL_B]]) {
         const h = await this.dfu.read(at, 32);
         const v = u32(h, 8) === K.M_KERNEL && u32(h, 28) === K.M_KERNEL ? ascii(h, 12, 8) : '';
-        this.kernels[k] = v; this.log(`Noyau ${k} : ${v || 'illisible'}`);
+        this.kernels[k] = v; this.log(`Noyau ${k} : ${v || 'illisible'}${v ? ', révision ' + (ascii(h, 20, 8) || '?') : ''}, en-tête ${bytes(h, 32)}`);
       }
       // C'est le noyau A qui tourne et qui lancera Goldware : celui de B ne sert pas.
       this.epsilon = this.kernels.A; this.fit = fitOf(this.epsilon);
       if (!this.fit || this.fit === 'vieille') throw new GwError(this.fit ? 'epsilon-vieille' : 'epsilon', this.epsilon || 'illisible');
-      if (this.fit !== 'exacte') this.log(`Goldware sera adapté à la ${this.epsilon}.`);
+      this.log(`Version officielle ${this.epsilon} : ${this.fit}${this.fit === 'exacte' ? '' : ', Goldware sera adapté'}`);
     }
     /* Les morceaux d'une version, prêts pour cette calculatrice */
     parts(v) { return versionParts(v).map(p => p.kind === 'user' ? { ...p, data: withVersion(p.data, this.epsilon) } : p); }
@@ -489,7 +645,7 @@ const GW = (() => {
     }
     /* Regarde ce qu'il y a dans l'emplacement B, sans rien écrire. */
     async scan(progress = () => {}) {
-      let done = 0, total = K.APPS - K.USER + K.SECT;
+      const t0 = performance.now(); let done = 0, total = K.APPS - K.USER + K.SECT;
       const tick = n => progress(Math.min(1, (done += n) / total));
       const at = async o => (await this.sector(K.APPS + Math.floor(o / K.SECT) * K.SECT, tick)).subarray(0, 64);
       const first = await at(0);
@@ -498,7 +654,7 @@ const GW = (() => {
       // Un Goldware déjà adapté à une autre version est ramené à l'original pour être reconnu.
       const wrote = ascii(zone, 4, 8);
       if (u32(zone, 0) === K.M_USER && wrote !== K.EPSILON && fitOf(wrote)) { const back = withVersion(zone, K.EPSILON); if (await identifyUser(back, true) || has(back, 'GOLDWARE')) zone = back; }
-      const user = userlandProblem(zone);
+      const user = userlandProblem(zone); this.log(`En-tête en 0x90410000 : version « ${wrote || '?'} », ${bytes(zone, 48)}`);
       let end = 0, apps = [];
       for (let o = 0; o < K.KEEP - K.APPS;) {
         const h = await at(o); if (u32(h, 0) !== K.M_APP) break;
@@ -521,6 +677,10 @@ const GW = (() => {
         f.user = zone.slice(0, n);
       }
       if (f.hasPack) { f.packId = await identifyPack(packZone, [...PACKS.map(k => k.size).filter(Boolean), ...[1, 4, 8, 2048, K.SECT].map(n => Math.ceil(end / n) * n)]); f.pack = packZone.slice(0, f.packId?.size || Math.min(packZone.length, Math.ceil(end / 4) * 4)); }
+      this.log(`Goldware : ${f.hasUser ? `présent, ${f.user.length} octets, ${f.userId ? f.userId.id : 'non reconnu'}, sha256 ${await sha256(f.user)}` : 'absent (' + f.why + ')'}`);
+      this.log(`Jeux : ${f.hasPack ? `présents, ${f.pack.length} octets, ${f.packId ? f.packId.id : 'non reconnus'}, sha256 ${await sha256(f.pack)}, applis : ${apps.map(o => `${appName(packZone, o) || '?'} (+0x${o.toString(16)}, ${u32(packZone, o + 24)} octets)`).join(', ')}` : 'absents, début de zone ' + bytes(first)}`);
+      this.log(`Empreintes CRC32 des blocs lus : ${[...this.cache].sort((a, b) => a[0] - b[0]).map(([a, d]) => (a >>> 16 & 0xff).toString(16) + '=' + (allFF(d) ? 'vide' : crc32raw(d, d.length).toString(16).padStart(8, '0'))).join(' ')}`);
+      this.log(`Lecture faite en ${secs(t0)}`);
       progress(1); this.found = f; return f;
     }
     /* Liste des blocs de 64 Kio à réécrire pour obtenir cette version. */
@@ -535,6 +695,7 @@ const GW = (() => {
           progress((done += K.SECT) / total);
         }
       }
+      this.log(`Plan : ${out.length} bloc(s) de 64 Kio à écrire sur ${total / K.SECT} : ${ranges(out.map(b => b.addr))}`);
       return out;
     }
     async install(v, progress = () => {}) {
@@ -545,40 +706,43 @@ const GW = (() => {
       const todo = await this.plan(v), parts = this.parts(v), W = 4;
       const total = todo.reduce((n, s) => n + s.data.length * (W + 1), 0) + parts.reduce((n, p) => n + p.data.length, 0);
       let done = 0; const step = (phase, w = 1, kind) => n => progress({ phase, kind, ratio: (done += n * w) / total });
-      this.log(`${todo.length} bloc(s) de 64 Kio à écrire.`);
+      const t0 = performance.now(); this.wrote = { done: 0, total: todo.length, retries: 0 };
+      for (const p of parts) this.log(`À installer en ${hex(p.addr)} : ${p.kind}, ${p.data.length} octets, sha256 ${await sha256(p.data)}${p.kind === 'user' ? `, version « ${ascii(p.data, 4, 8)} »` : ''}`);
       for (const [i, s] of todo.entries()) {
         const before = this.cache.get(s.addr); let ok = false;
         for (let tryNo = 1; tryNo <= 3 && !ok; tryNo++) {
           const mark = done;
-          this.cache.delete(s.addr);
-          await this.dfu.erase(s.addr);
-          await this.dfu.write(s.addr, s.data, step('ecrit', W, s.kind));
-          const back = await this.dfu.read(s.addr, s.data.length, step('ecrit', 1, s.kind));
-          ok = same(back, s.data);
+          this.cache.delete(s.addr); this.at = `bloc ${hex(s.addr)} (${i + 1}/${todo.length}), essai ${tryNo}`;
+          const t = [performance.now()], lap = () => t.push(performance.now());
+          await this.dfu.erase(s.addr); lap();
+          await this.dfu.write(s.addr, s.data, step('ecrit', W, s.kind)); lap();
+          const back = await this.dfu.read(s.addr, s.data.length, step('ecrit', 1, s.kind)); lap();
+          ok = same(back, s.data); const times = `effacé ${Math.round(t[1] - t[0])} ms, écrit ${Math.round(t[2] - t[1])} ms, relu ${Math.round(t[3] - t[2])} ms`;
+          this.log(`${hex(s.addr)} ${ok ? 'écrit et relu' : 'DIFFÉRENT à la relecture'} (${i + 1}/${todo.length}, essai ${tryNo}) : ${times}`);
           if (!ok) {
-            done = mark;
+            done = mark; this.wrote.retries++; this.log('  ' + diffText(s.data, back));
             if (before && same(back, before.subarray(0, back.length))) throw new GwError('ecriture-refusee', hex(s.addr));
-            this.log(`Relecture différente à ${hex(s.addr)}, essai ${tryNo}.`);
           }
         }
         if (!ok) throw new GwError('relecture', hex(s.addr));
-        this.log(`${hex(s.addr)} écrit et relu (${i + 1}/${todo.length}).`);
+        this.wrote.done++;
       }
-      this.cache.clear();
-      for (const p of parts) if (!same(await this.dfu.read(p.addr, p.data.length, step('verifie', 1, p.kind)), p.data)) throw new GwError('relecture', hex(p.addr));
-      this.log('Relecture finale identique.');
-      await this.dfu.leave(); this.log('Redémarrage sur Goldware demandé.');
+      this.cache.clear(); this.at = 'relecture finale';
+      for (const p of parts) { const back = await this.dfu.read(p.addr, p.data.length, step('verifie', 1, p.kind)); if (!same(back, p.data)) { this.log(`Relecture finale de ${p.kind} : ${diffText(p.data, back)}`); throw new GwError('relecture', 'relecture finale, ' + hex(p.addr)); } }
+      this.log(`Relecture finale identique. Installation faite en ${secs(t0)}, ${this.wrote.retries} bloc(s) recommencé(s)`);
+      await this._leave();
       return todo.length;
     }
     async relaunch(progress) {
       if (!this.found?.hasUser) throw new GwError('rien-a-lancer');
       if (this.found.stale) return this.install({ user: this.found.user }, progress); // le logiciel officiel a changé depuis : seul l'en-tête est réécrit
-      await this.dfu.leave(); this.log('Redémarrage sur Goldware demandé.');
+      await this._leave();
     }
+    async _leave() { this.at = 'redémarrage'; this.log(`Redémarrage sur Goldware demandé (saut à ${hex(K.USER)})`); await this.dfu.leave(); this.log(this.dfu.statsText()); this.at = ''; }
     close() { return this.dfu.close(); }
   }
 
-  return { K, GwError, Dfu, Session, parseDfuSe, buildDfuSe, sortFiles, userlandProblem, packProblem, identifyUser, identifyPack, versionParts, fitOf, withVersion, parseLayout, runningSlot, covers, sha256, appName, assertWritable, assertReadable, hex, u32, le32, same, USERS, PACKS };
+  return { K, GwError, Dfu, Session, describe, whoRuns, bytes, diffText, ranges, parseDfuSe, buildDfuSe, sortFiles, userlandProblem, packProblem, identifyUser, identifyPack, versionParts, fitOf, withVersion, parseLayout, runningSlot, covers, sha256, appName, assertWritable, assertReadable, hex, u32, le32, same, USERS, PACKS };
 })();
 </script>
 <script>
@@ -616,9 +780,10 @@ class FakeCalc {
 
   async open() { if (this.faults.busy) throw new DOMException('Access denied.', 'SecurityError'); this.opened = true; }
   async close() { this.opened = false; }
-  async selectConfiguration() {
+  async selectConfiguration() { this.configuration = this.configurations[0]; }
+  get configurations() {
     const alt = (n, name) => ({ alternateSetting: n, interfaceClass: 254, interfaceSubclass: 1, interfaceProtocol: 2, interfaceName: this.noName ? null : name, endpoints: [] });
-    this.configuration = { configurationValue: 1, interfaces: [{ interfaceNumber: 0, alternates: [alt(0, this.layout()), alt(1, '@SRAM/0x24000000/01*252Ke')] }] };
+    return [{ configurationValue: 1, interfaces: [{ interfaceNumber: 0, alternates: [alt(0, this.layout()), alt(1, '@SRAM/0x24000000/01*252Ke')] }] }];
   }
   async claimInterface() { if (this.faults.claimed) throw new DOMException('Unable to claim interface.', 'NetworkError'); this.s.claimed = true; }
   async selectAlternateInterface(i, a) { this.s.alt = a; }
@@ -841,9 +1006,26 @@ const mo = n => (n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1
 const S = { step: 'reset', versions: [], sel: null, half: null, demo: null, session: null, dev: null, found: null, todo: null, err: null, saved: null, busy: false, back: false };
 
 /* ---------- Journal ---------- */
-const lines = [];
-const log = t => { lines.push(new Date().toLocaleTimeString('fr-FR') + '  ' + t); $('log').textContent = lines.join('\n'); };
-$('copylog').onclick = async e => { try { await navigator.clipboard.writeText(lines.join('\n')); e.target.textContent = 'Copié'; } catch { e.target.textContent = 'Copie refusée : sélectionne le texte'; } };
+const BUILD = '29/12/2026, 57789c09', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
+const since = t => t ? ((performance.now() - t) / 1000).toFixed(1) + ' s' : '?';
+const named = v => !v ? 'aucune' : label(v) + (v.demo ? ' (démo)' : '');
+/* Recopie ce que la séance USB a appris, avant qu'elle soit fermée */
+function note(s = S.session) {
+  if (!s || S.demo) return;
+  if (s.slot) F.calc = `logiciel en marche : emplacement ${s.slot}` + (s.kernels ? `, officiel ${s.kernels.A || 'illisible'} (A) et ${s.kernels.B || 'illisible'} (B), compatibilité : ${s.fit || 'inconnue'}` : '');
+  if (s.found) F.dedans = foundName(s.found) + (s.found.hasUser || !s.found.hasPack ? '' : ', avec des jeux') + (s.found.stale ? ', prévu pour une autre version officielle' : '');
+  if (s.wrote) F.ecriture = `${s.wrote.done} bloc(s) sur ${s.wrote.total}, ${s.wrote.retries} recommencé(s)${s.at ? ', arrêtée à : ' + s.at : ', finie'}`;
+}
+Journal.summary = () => { note(); return [['Page', BUILD], ['Appareil', Journal.device || navigator.userAgent], ['Étape', S.step + (S.demo ? ' (démo)' : '')], ['Essais de connexion', String(F.essais)], ['Dernier souci', F.souci], ['Calculatrice', F.calc], ['Dedans avant', F.dedans],
+  ['Version choisie', named(selected())], ['Écriture', F.ecriture], ['Après le redémarrage', F.retour], ['Vu sur la calculatrice', [S.vu, S.mots].filter(Boolean).join(' ; ')]]; };
+$('djournal').ontoggle = async e => { if (e.target.open) $('log').textContent = await Journal.text(); };
+document.addEventListener('click', async e => {
+  const b = e.target.closest?.('.copyj'); if (b) {
+    const ok = await Journal.copy(); b.textContent = ok ? 'Journal copié' : 'Copie refusée'; log(ok ? 'Journal copié' : 'Copie impossible'); if (b.dataset.ok) return; b.dataset.ok = 1;
+    b.insertAdjacentHTML('afterend', `<span class="note copied">${ok ? 'Colle-le dans un message. Trop long ?' : 'À la place :'} <button class="link filej">Prends le fichier</button></span>`);
+  }
+  if (e.target.closest?.('.filej')) Journal.file(touch);
+});
 
 /* ---------- Versions gardées dans ce navigateur ---------- */
 const db = {
@@ -861,7 +1043,7 @@ async function keep(v) {
   const twin = S.versions.find(x => x.sha.user === v.sha.user && x.sha.pack === v.sha.pack);
   if (twin) { S.sel = twin.id; return twin; }
   S.versions.unshift(v); S.sel = v.id;
-  if (!S.demo) try { await db.put(v); navigator.storage?.persist?.(); } catch (e) { v.volatile = true; log('Stockage du navigateur indisponible : ' + e); }
+  if (!S.demo) try { await db.put(v); navigator.storage?.persist?.(); } catch (e) { v.volatile = true; log('Stockage du navigateur indisponible : ' + Journal.err(e)); }
   return v;
 }
 const label = v => v.name || (!v.pack ? (v.userId ? 'Goldware ' + v.userId.id : 'Goldware non reconnu')
@@ -884,8 +1066,8 @@ function download(v) {
 async function addFiles(groups) {
   S.fileErr = null; const added = [];
   for (const g of groups) try {
-    const list = g.dir ? g.files.filter(f => /\.(dfu|bin)$/i.test(f.name)) : g.files; if (!list.length) continue;
-    const parts = GW.sortFiles(await Promise.all(list.map(async f => { if (f.size > 9e6) throw new GW.GwError('inconnu', f.name); return { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }; })));
+    const list = g.dir ? g.files.filter(f => /\.(dfu|bin)$/i.test(f.name)) : g.files; log(`Fichiers reçus : ${g.files.map(f => `${f.name} (${f.size} octets)`).join(', ') || 'aucun'}${g.dir ? `, dossier, ${list.length} utile(s)` : ''}`); if (!list.length) continue;
+    const parts = GW.sortFiles(await Promise.all(list.map(async f => { if (f.size > 9e6) throw new GW.GwError('inconnu', f.name); const bytes = new Uint8Array(await f.arrayBuffer()); log(`  ${f.name} : début ${GW.bytes(bytes)}, sha256 ${await GW.sha256(bytes)}`); return { name: f.name, bytes }; })));
     let old = null;
     if (!parts.user) { // jeux seuls : on complète la version choisie, ou on attend l'autre fichier
       const cur = selected(); if (!parts.pack) throw new GW.GwError('inconnu', list[0].name);
@@ -895,8 +1077,8 @@ async function addFiles(groups) {
     S.half = null;
     const v = await keep(await makeVersion(parts, 'fichier')); added.push(v);
     if (old && old !== v) await drop(old.id);
-    log(`Ajoutée : ${label(v)} (${Object.entries(v.sha).map(([k, h]) => k + ' ' + h.slice(0, 8) + '…' + h.slice(-4)).join(', ')})`);
-  } catch (er) { S.fileErr = explain(er); log('Fichier refusé : ' + (er.code || er.name) + ' ' + (er.detail || er.message)); }
+    log(`Ajoutée : ${label(v)} (${Object.entries(v.sha).map(([k, h]) => `${k} ${v[k].length} octets ${h.slice(0, 8)}…${h.slice(-4)}`).join(', ')})`);
+  } catch (er) { S.fileErr = explain(er); Journal.used(); log(`Fichier refusé : ${S.fileErr.code} ${S.fileErr.detail}`); if (!(er instanceof GW.GwError)) log(Journal.err(er)); }
   if (!added.length && !S.half && !S.fileErr) S.fileErr = explain(new GW.GwError('inconnu', 'dossier sans fichier .dfu ni .bin'));
   if (added.length) S.sel = (added.find(v => v.userId?.id === 'HB18') || added[0]).id;
   await replan(); render();
@@ -952,13 +1134,13 @@ const MSG = {
   'user-refuse': ['Goldware incompatible', ''],
   'pack-refuse': ['Jeux incompatibles', ''],
 };
-const explain = e => { const m = MSG[e.code] || ['Erreur inattendue', 'Débranche-la, puis recommence. Le journal est dans l’aide.']; return { code: e.code || e.name, title: m[0], text: m[1].replace('{d}', e.detail), to: m[2] || 'reset', detail: e.detail || e.message || '' }; };
+const explain = e => { const known = e instanceof GW.GwError, m = known && MSG[e.code] || ['Erreur inattendue', 'Débranche-la, puis recommence.']; return { code: known ? e.code : e.name, title: m[0], text: m[1].replace('{d}', e.detail), to: m[2] || 'reset', detail: e.detail || e.message || '' }; };
 
 /* ---------- Actions ---------- */
 const narrow = matchMedia('(max-width:819px)'), touch = matchMedia('(pointer:coarse)').matches, framed = self !== top;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 let lock = null;
-const hold = async on => { S.busy = on; try { if (on) lock = await navigator.wakeLock?.request('screen'); else { await lock?.release(); lock = null; } } catch { /* facultatif */ } };
+const hold = async on => { S.busy = on; try { if (on) { lock = await navigator.wakeLock?.request('screen'); lock?.addEventListener?.('release', () => { if (S.busy) log('L’écran peut de nouveau s’éteindre pendant le travail'); }); } else { await lock?.release(); lock = null; } } catch (e) { log(`Écran non gardé allumé : ${e.name} ${e.message}`); } };
 addEventListener('beforeunload', e => { if (S.busy && !S.demo) e.preventDefault(); });
 let painted = 0, t0 = 0;
 function progress(ratio) {
@@ -969,26 +1151,31 @@ function progress(ratio) {
 }
 const clear = { session: null, found: null, todo: null, err: null, saved: null };
 function go(step, extra) {
-  Object.assign(S, extra); if (step !== 'erreur') S.at = step; S.step = step;
+  Object.assign(S, extra); if (step !== 'erreur') S.at = step; if (step !== S.step) log(`Étape : ${S.step} → ${step}${S.demo ? ' (démo)' : ''}`); S.step = step; Journal.save();
   document.querySelectorAll('dialog[open]').forEach(d => d.close()); render(); scrollTo({ top: 0 }); $('panel').querySelector('h1')?.focus({ preventScroll: true });
 }
 async function fail(e) {
-  const x = explain(e); log(`Arrêt : ${x.code} ${x.detail}`); if (!e.code) console.error(e);
-  await S.session?.close(); go('erreur', { ...clear, err: x });
+  const x = explain(e), s = S.session, at = S.step; if (!S.demo) Journal.used(), F.souci = `${x.code} pendant « ${at} », ${new Date().toLocaleTimeString('fr-FR')} : ${x.detail || 'sans détail'}`;
+  log(`ARRÊT pendant « ${at} » : ${x.code}, ${x.detail || 'sans détail'}`); log(`Message affiché : ${x.title}. ${x.text}`);
+  if (!(e instanceof GW.GwError)) console.error(e);
+  if (s) { if (s.at) log('Travail en cours : ' + s.at); try { for (const l of await s.dfu.report()) log(l); } catch (r) { log('Rapport USB impossible : ' + Journal.err(r)); } note(s); }
+  await s?.close(); go('erreur', { ...clear, err: x });
 }
 async function replan() { if (S.step !== 'pret' || !S.session) return; const v = selected(); try { S.todo = v ? await S.session.plan(v) : null; } catch (e) { await fail(e); } }
 function restart(step = 'reset', back = false) { S.session?.close(); go(step, { ...clear, back }); }
 
 async function connect() {
-  let dev;
+  let dev; if (!S.demo) { Journal.used(); F.essais++; F.retour = F.ecriture = ''; } S.vu = S.mots = ''; S.leftAt = 0;
+  log(`--- Essai de connexion${S.demo ? ' (démo)' : ' n° ' + F.essais} ---`);
   try {
     if (S.demo) { dev = S.demo; go('choix'); await wait(3300); if (S.step !== 'choix' || S.demo !== dev) return; }
     else {
-      const f = { vendorId: GW.K.VID, productId: GW.K.PID }, known = (await navigator.usb.getDevices()).filter(d => d.vendorId === f.vendorId && d.productId === f.productId);
+      const f = { vendorId: GW.K.VID, productId: GW.K.PID }, all = await navigator.usb.getDevices(), known = all.filter(d => d.vendorId === f.vendorId && d.productId === f.productId);
+      log(`Appareils déjà autorisés et branchés : ${all.length}, dont NumWorks : ${known.length}`);
       if (known.length > 1) throw new GW.GwError('deux');
-      if (!known[0]) { const ask = navigator.usb.requestDevice({ filters: [f] }); go('choix'); dev = await ask; } else dev = known[0];
+      if (!known[0]) { const t = performance.now(), ask = navigator.usb.requestDevice({ filters: [f] }); go('choix'); try { dev = await ask; } finally { log(`Fenêtre de choix fermée après ${since(t)} : ${dev ? 'calculatrice choisie' : 'rien de choisi'}`); } } else dev = known[0];
     }
-  } catch (e) { return fail(e.name === 'NotFoundError' ? new GW.GwError('annule') : e); }
+  } catch (e) { return fail(e.name === 'NotFoundError' ? new GW.GwError('annule', e.message) : e); }
   const s = new GW.Session(dev, log); go('lecture', { ...clear, session: s, dev }); t0 = performance.now(); scene.ratio(0);
   await hold(true);
   try {
@@ -997,7 +1184,7 @@ async function connect() {
     log(`Contenu : ${found.hasUser ? found.userId?.id || 'Goldware non reconnu' : 'pas de Goldware (' + found.why + ')'}, ${found.hasPack ? 'jeux ' + (found.packId?.id || 'non reconnus') : 'pas de jeux'}`);
     // Une version reconnue, avec les jeux qui vont avec : on en garde une copie sans rien demander.
     if (!S.demo && found.hasUser && found.userId && found.packId && found.userId.pack === found.packId.id && !S.versions.some(v => v.userId?.id === found.userId.id && v.packId?.id === found.packId.id)) { const sel = S.sel; await saveCopy(found); S.sel = sel || S.sel; }
-    const v = selected(), todo = v ? await s.plan(v, progress) : null;
+    const v = selected(), todo = v ? await s.plan(v, progress) : null; log('Version choisie : ' + named(v)); log(s.dfu.statsText());
     await hold(false); go('pret', { found, todo });
   } catch (e) { await hold(false); await fail(e); }
 }
@@ -1007,13 +1194,15 @@ async function install() {
   try {
     const now = await shas(v); for (const k in v.sha) if (now[k] !== v.sha[k]) throw new GW.GwError('fichier-abime', k);
     await S.session.install(v, p => progress(p.ratio));
-    await hold(false); await S.session.close(); go('fini', { session: null });
+    await left();
   } catch (e) { await hold(false); await fail(e); }
 }
+/* Partie : la suite se voit seulement sur la calculatrice, et dans les événements USB */
+async function left() { if (!S.demo) F.retour = 'redémarrage demandé, pas encore revenue'; S.leftAt = performance.now(); await hold(false); note(); await S.session.close(); go('fini', { session: null }); }
 async function relaunch() {
-  if (S.busy) return; await hold(true);
+  if (S.busy) return; log(`Relance de ce qui est dedans : ${foundName(S.found)}${S.found.stale ? ', en-tête à adapter' : ''}`); await hold(true);
   if (S.found.stale) { go('ecriture'); t0 = performance.now(); scene.ratio(0); }
-  try { await S.session.relaunch(p => progress(p.ratio)); await hold(false); await S.session.close(); go('fini', { session: null }); } catch (e) { await hold(false); await fail(e); }
+  try { await S.session.relaunch(p => progress(p.ratio)); await left(); } catch (e) { await hold(false); await fail(e); }
 }
 async function saveCopy(f) {
   const v = await makeVersion({ user: f.user, pack: f.pack || null, keep: null }, 'calculatrice', { user: f.userId, pack: f.packId || null });
@@ -1022,9 +1211,15 @@ async function saveCopy(f) {
 }
 // Débranchée puis rebranchée, elle est toujours sur le logiciel officiel : pas besoin de refaire RESET.
 if (navigator.usb) {
-  navigator.usb.addEventListener('disconnect', e => { if (e.device === S.dev && S.step === 'pret') { log('Calculatrice débranchée.'); restart('branche'); } });
+  const ours = e => !S.demo && e.device?.vendorId === GW.K.VID && e.device.productId === GW.K.PID;
+  navigator.usb.addEventListener('disconnect', e => { if (ours(e)) log(`USB : calculatrice partie${S.leftAt ? `, ${since(S.leftAt)} après la demande de redémarrage` : ''} (étape ${S.step})`); if (e.device === S.dev && S.step === 'pret') { restart('branche'); } });
   // Déjà autorisée une fois : dès qu'on la branche, la page la lit sans attendre de clic.
-  navigator.usb.addEventListener('connect', e => { if (!S.demo && !S.busy && (S.step === 'reset' || S.step === 'branche') && e.device?.vendorId === GW.K.VID && e.device.productId === GW.K.PID) { log('Calculatrice branchée.'); connect(); } });
+  navigator.usb.addEventListener('connect', e => {
+    if (ours(e)) {
+      const w = GW.whoRuns(e.device); log(`USB : calculatrice arrivée${S.leftAt ? `, ${since(S.leftAt)} après la demande de redémarrage` : ''} (étape ${S.step})`); GW.describe(e.device).forEach(t => log(t));
+      if (S.leftAt) { F.retour = `revenue après ${since(S.leftAt)}, ${w === 'B' ? 'Goldware en marche (emplacement B)' : w === '?' ? 'logiciel en marche inconnu' : 'logiciel officiel en marche (emplacement A)'}`; log('Au retour : ' + F.retour); Journal.save(); }
+    }
+    if (!S.demo && !S.busy && (S.step === 'reset' || S.step === 'branche') && e.device?.vendorId === GW.K.VID && e.device.productId === GW.K.PID) { log('Déjà autorisée : lecture sans clic'); connect(); } });
 }
 
 /* ---------- Démo ---------- */
@@ -1054,6 +1249,9 @@ const scene = $('stage').scene = Scene.create($('stage'), { pics: SCREENS, logo:
 
 /* ---------- Affichage ---------- */
 const btn = (id, t, cls = '') => `<button id="${id}" class="${cls}">${t}</button>`;
+const copyj = cls => btn('copyj', 'Copier le journal', 'copyj ' + cls);
+/* Ce que la personne voit après un essai raté : le renseignement que l'USB ne donne pas */
+const SEEN = ['OFFICIAL UPGRADE REQUIRED', 'UNOFFICIAL SOFTWARE', 'Le menu normal de NumWorks', 'Goldware, puis ça plante', 'Écran noir ou figé'];
 const h1 = t => `<h1 tabindex="-1">${t}</h1>`, lead = t => `<p class="lead">${t}</p>`;
 const foundName = f => !f.hasUser ? 'Pas de Goldware' : S.demo ? 'Ancienne version de démonstration' : label({ user: 1, userId: f.userId, pack: f.hasPack, packId: f.packId });
 const dropzone = id => S.half ? btn(id, 'Jeux reçus. Et Goldware ?<small>Le fichier .B.dfu</small>', 'drop')
@@ -1065,17 +1263,18 @@ function chip() {
 const meter = t => h1(t) + '<p class="pct" id="pct">0 %</p><p id="what" class="note"></p>';
 function panel() {
   const no = !S.demo && blocked();
-  if (no) return h1(no[0]) + lead(no[1]) + btn('demo2', 'Voir la démo', 'main');
+  if (no) return h1(no[0]) + lead(no[1]) + btn('demo2', 'Voir la démo', 'main') + help();
   const v = selected(), f = S.found;
   switch (S.step) {
-    case 'reset': return h1('Appuie sur RESET') + btn('next', 'C’est fait', 'main') + chip();
-    case 'branche': return h1('Branche-la') + btn('connect', 'Connecter', 'main') + chip();
-    case 'choix': return h1('Choisis-la') + (S.demo ? '' : '<p class="note">Liste vide ? Annule.</p>');
-    case 'lecture': return meter('Je regarde');
-    case 'ecriture': return meter('Laisse-la branchée');
+    case 'reset': return h1('Appuie sur RESET') + btn('next', 'C’est fait', 'main') + chip() + help();
+    case 'branche': return h1('Branche-la') + btn('connect', 'Connecter', 'main') + chip() + help();
+    case 'choix': return h1('Choisis-la') + (S.demo ? '' : '<p class="note">Liste vide ? Annule.</p>') + help();
+    case 'lecture': return meter('Je regarde') + help();
+    case 'ecriture': return meter('Laisse-la branchée') + help();
     case 'fini': return h1('Appuie sur OK') + btn('yes', 'Ça a démarré', 'main') + btn('no', 'Ça n’a pas marché', 'second');
     case 'bravo': return h1('C’est prêt, débranche-la') + saved() + btn('again', 'Recommencer', 'second');
-    case 'erreur': return h1(S.err.title) + lead(S.err.text) + btn('again', S.err.to === 'reset' ? 'Recommencer' : 'Réessayer', 'main');
+    case 'erreur': return h1(S.err.title) + lead(S.err.text) + btn('again', S.err.to === 'reset' ? 'Recommencer' : 'Réessayer', 'main') + (S.demo ? '' : copyj('second'));
+    case 'rate': return h1('Que vois-tu ?') + `<div class="picks">${SEEN.map(t => `<button data-vu="${t}" aria-pressed="${S.vu === t}">${t}</button>`).join('')}</div><p id="tip" class="ok" hidden>C’est normal : appuie sur OK, jamais sur Home ni ON.</p><input id="mots" maxlength="400" autocomplete="off" aria-label="Autre chose" placeholder="Autre chose ? Écris-le" value="${esc(S.mots || '')}">` + copyj('main') + btn('again', 'Recommencer', 'second');
   }
   // pret : la page propose elle-même la bonne action
   const same = v && S.todo && !S.todo.length, known = f.hasUser && (S.demo || f.userId), t = v && trust(v), more = [];
@@ -1094,8 +1293,9 @@ function panel() {
   }
   if (f.hasUser && !S.versions.some(x => GW.same(x.user, f.user) && (!f.hasPack || (x.pack && GW.same(x.pack.subarray(0, f.pack.length), f.pack.subarray(0, x.pack.length)))))) more.push(btn('copy', 'Garder une copie'));
   if (v && !S.demo) more.push(btn('change', 'Changer de version'));
-  return out + saved() + (more.length ? `<details id="more"><summary>Autres choix</summary>${more.join('')}</details>` : '');
+  return out + saved() + (more.length ? `<details id="more"><summary>Autres choix</summary>${more.join('')}</details>` : '') + help();
 }
+const help = () => S.demo ? '' : `<p class="souci">Un souci ? ${copyj('link')}</p>`;
 function saved() {
   const s = S.versions.find(x => x.id === S.saved);
   return s ? `<p class="ok">Copie gardée. ${s.demo ? '' : btn('dl', 'Télécharger', 'link')}</p>` : '';
@@ -1106,18 +1306,23 @@ function versions() {
     ${v.demo ? '' : `<div class="row"><button class="link" data-dl="${esc(v.id)}">Télécharger</button><button class="link" data-del="${esc(v.id)}" ${S.busy ? 'disabled' : ''}>Supprimer</button></div>`}</div>`; }).join('');
   return `${list}${S.demo ? '' : dropzone('add2') + fileErr()}`;
 }
-const STEPS = ['RESET', 'Connexion', 'Installation', 'OK'], RANK = { reset: 0, branche: 1, choix: 1, lecture: 1, pret: 2, ecriture: 2, fini: 3, bravo: 4 };
+const STEPS = ['RESET', 'Connexion', 'Installation', 'OK'], RANK = { reset: 0, branche: 1, choix: 1, lecture: 1, pret: 2, ecriture: 2, fini: 3, rate: 3, bravo: 4 };
 function render() {
   const open = $('more')?.open;
   document.body.dataset.step = S.demo ? '' : S.step; $('demobar').hidden = !S.demo; $('demobar').className = framed ? 'fixe' : ''; $('demoquit').hidden = framed; $('demoline').hidden = !!S.demo || S.busy;
   const at = RANK[S.step === 'erreur' ? S.at : S.step]; $('steps').hidden = !S.demo && !!blocked();
   $('steps').innerHTML = STEPS.map((t, i) => `<li class="${i < at ? 'done' : i === at ? 'now' : ''}" aria-label="${t}" ${i === at ? 'aria-current="step"' : ''}></li>`).join('');
-  $('panel').innerHTML = panel(); $('versions').innerHTML = versions(); scene.go(S.step, { under: !S.demo && !narrow.matches });
+  $('panel').innerHTML = panel(); $('versions').innerHTML = versions(); scene.go(S.step === 'rate' ? 'erreur' : S.step, { under: !S.demo && !narrow.matches });
   if (open && $('more')) $('more').open = true;
   const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; }, pick = () => $('file').click(), dv = () => $('dversions').showModal();
   on('next', () => go('branche', { back: false })); on('connect', connect); on('install', install); on('relaunch', relaunch);
-  on('yes', () => go('bravo')); on('no', () => restart('branche', true)); on('again', () => restart(S.err?.to)); on('change', dv);
+  on('yes', () => { log('Réponse : ça a démarré'); go('bravo'); }); on('no', () => { log('Réponse : ça n’a pas marché'); S.demo ? restart('branche', true) : go('rate'); }); on('again', () => restart(S.step === 'rate' ? 'branche' : S.err?.to, S.step === 'rate')); on('change', dv);
   on('copy', async () => { await saveCopy(S.found); await replan(); render(); }); on('add', pick); on('add2', pick); on('demo2', startDemo); on('dl', () => download(S.versions.find(x => x.id === S.saved)));
+  if ($('mots')) {
+    const picks = [...$('panel').querySelectorAll('[data-vu]')];
+    for (const b of picks) b.onclick = () => { S.vu = S.vu === b.dataset.vu ? '' : b.dataset.vu; for (const x of picks) x.setAttribute('aria-pressed', S.vu === x.dataset.vu); $('tip').hidden = S.vu !== SEEN[1]; Journal.save(); };
+    $('mots').oninput = e => { S.mots = e.target.value; }; $('mots').onchange = () => { log('Description : ' + S.mots); Journal.save(); };
+  }
   if ($('sure')) $('sure').onchange = e => { $('panel').querySelector('.main').disabled = !e.target.checked; };
 }
 $('openaide').onclick = () => $('daide').showModal();
@@ -1131,10 +1336,11 @@ $('versions').addEventListener('click', async e => {
   }
 });
 
-render(); log('Page prête. ' + navigator.userAgent);
+render(); $('build').textContent = 'Page du ' + BUILD + '.'; Journal.env(BUILD).catch(e => log('Détails indisponibles : ' + Journal.err(e)));
+{ const b = blocked(); if (b) log(`Navigateur refusé : ${b[0]}. ${b[1]}`); }
 if (framed && blocked()) startDemo();
-else db.all().then(all => { if (S.demo || !all.length) return; S.versions = all.sort((a, b) => (b.userId?.id === 'HB18') - (a.userId?.id === 'HB18') || b.id.localeCompare(a.id)); S.sel ||= S.versions[0].id; if (S.step === 'reset' || S.step === 'branche') render(); }).catch(e => log('Stockage indisponible : ' + e));
-if ('serviceWorker' in navigator && location.protocol === 'https:' && !framed) navigator.serviceWorker.register('sw.js').catch(() => {});
+else db.all().then(all => { if (S.demo || !all.length) return; S.versions = all.sort((a, b) => (b.userId?.id === 'HB18') - (a.userId?.id === 'HB18') || b.id.localeCompare(a.id)); S.sel ||= S.versions[0].id; log('Versions gardées ici : ' + S.versions.map(v => `${label(v)} (${v.source}, ${v.added})`).join(' ; ')); if (S.step === 'reset' || S.step === 'branche') render(); }).catch(e => log('Stockage indisponible : ' + e));
+if ('serviceWorker' in navigator && location.protocol === 'https:' && !framed) navigator.serviceWorker.register('sw.js').catch(e => log('Copie hors connexion impossible : ' + Journal.err(e).split('\n')[0]));
 }
 </script>
 </body>
