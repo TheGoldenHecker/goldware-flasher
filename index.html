@@ -248,9 +248,10 @@ const Slot = (() => {
   }
   /* Adresses de l'emplacement `from` (0x90400000 = B, 0x90000000 = A) dans une image du logiciel */
   function findUser(b, from) {
-    const base = from + USER, end = base + b.length, ext = new Set([from + APPS, from + KEEP, from + KEEP + 1024, from + END]), n = b.length >> 2, cand = new Uint8Array(n + 1);
-    for (let w = 0; w < n; w++) { const v = r32(b, w * 4); if ((v >= base && v < end) || ext.has(v)) cand[w] = 1; }
+    const base = from + USER, end = base + b.length, ext = new Set([APPS, KEEP, KEEP + 1024, END].flatMap(a => [from + a, from + a - 1])), n = b.length >> 2, cand = new Uint8Array(n + 1);
     const sure = literals(b, b.length, true), wide = literals(b, b.length, false), code = lastCode(b), lit = new Uint8Array(n + 1), odd = [];
+    // Au-delà de l'image (zone des jeux), seulement une constante chargée par le code.
+    for (let w = 0; w < n; w++) { const v = r32(b, w * 4); if ((v >= base && v < end) || ext.has(v) || (v >= end && v < from + END && w * 4 < code && sure[w] && (v & 0xffff) < 0xe800)) cand[w] = 1; }
     // Vu seulement par la lecture large : une adresse, sauf si le mot ressemble à une instruction sur 32 bits.
     for (let w = 0; w < n; w++) if (cand[w] && w * 4 < code) { if (sure[w] || (wide[w] && r16(b, w * 4) < 0xe800)) lit[w] = 1; else if (wide[w]) odd.push(w * 4); }
     let data = end; for (let w = 16; w < code >> 2; w++) if (cand[w] && lit[w]) { const v = r32(b, w * 4); if (!(v & 1) && v >= base + code - 1024 && v < data) data = v; }
@@ -1123,7 +1124,7 @@ const mo = n => (n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1
 const S = { step: 'reset', versions: [], sel: null, half: null, demo: null, session: null, dev: null, found: null, todo: null, err: null, saved: null, busy: false, back: false };
 
 /* ---------- Journal ---------- */
-const BUILD = '30/12/2026, 754489ad', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
+const BUILD = '30/12/2026, 5fd2b709', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
 const since = t => t ? ((performance.now() - t) / 1000).toFixed(1) + ' s' : '?';
 const named = v => !v ? 'aucune' : label(v) + (v.demo ? ' (démo)' : '');
 /* Recopie ce que la séance USB a appris, avant qu'elle soit fermée */
