@@ -217,16 +217,17 @@ const Journal = (() => {
 const Slot = (() => {
   const SHIFT = 0x400000, B0 = 0x90400000, USER = 0x10000, APPS = 0x160000, KEEP = 0x3f0000, END = 0x400000;
   const r16 = (b, o) => b[o] | b[o + 1] << 8, r32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
-  /* Mots désignés par une instruction qui charge une constante (LDR, LDR.W, LDRD, VLDR relatifs au PC). On suit les
-   * instructions une à une, en sautant les constantes déjà désignées, pour ne pas lire une moitié d'instruction. */
-  function literals(b, end) {
+  /* Mots désignés par une instruction qui charge une constante (LDR, LDR.W, LDRD, VLDR relatifs au PC). 
+   * strict : on suit les instructions une à une, en sautant les constantes déjà désignées. Sûr, mais il peut perdre le fil
+   * après une table. Sinon on regarde chaque demi-mot : rien n'échappe, mais une moitié d'instruction peut tromper. */
+  function literals(b, end, strict) {
     const m = new Uint8Array((b.length >> 2) + 1), hit = a => { if (a >= 0 && a + 4 <= b.length && !(a & 3)) m[a >> 2] = 1; };
     for (let i = 0x40; i + 3 < end; i += 2) {
-      if (!(i & 3) && m[i >> 2]) { i += 2; continue; }
+      if (strict && !(i & 3) && m[i >> 2]) { i += 2; continue; }
       const x = r16(b, i), pc = (i + 4) & ~3;
       if (x >> 11 === 9) { hit(pc + (x & 255) * 4); continue; }
       if (x < 0xe800) continue;
-      const y = r16(b, i + 2); i += 2;
+      const y = r16(b, i + 2); if (strict) i += 2;
       if (x === 0xf8df) hit(pc + (y & 0xfff)); else if (x === 0xf85f) hit(pc - (y & 0xfff));
       else if ((x & 0xff3f) === 0xed1f && (y >> 8 & 14) === 10) { const a = pc + (y & 255) * (x & 0x80 ? 4 : -4); hit(a); if (y >> 8 & 1) hit(a + 4); }
       else if ((x & 0xfe7f) === 0xe85f && x & 0x120) { const a = pc + (y & 255) * (x & 0x80 ? 4 : -4); hit(a); hit(a + 4); }
@@ -249,7 +250,9 @@ const Slot = (() => {
   function findUser(b, from) {
     const base = from + USER, end = base + b.length, ext = new Set([from + APPS, from + KEEP, from + KEEP + 1024, from + END]), n = b.length >> 2, cand = new Uint8Array(n + 1);
     for (let w = 0; w < n; w++) { const v = r32(b, w * 4); if ((v >= base && v < end) || ext.has(v)) cand[w] = 1; }
-    const lit = literals(b, b.length), code = lastCode(b);
+    const sure = literals(b, b.length, true), wide = literals(b, b.length, false), code = lastCode(b), lit = new Uint8Array(n + 1), odd = [];
+    // Vu seulement par la lecture large : une adresse, sauf si le mot ressemble à une instruction sur 32 bits.
+    for (let w = 0; w < n; w++) if (cand[w] && w * 4 < code) { if (sure[w] || (wide[w] && r16(b, w * 4) < 0xe800)) lit[w] = 1; else if (wide[w]) odd.push(w * 4); }
     let data = end; for (let w = 16; w < code >> 2; w++) if (cand[w] && lit[w]) { const v = r32(b, w * 4); if (!(v & 1) && v >= base + code - 1024 && v < data) data = v; }
     data = data === end ? code : data - base; // premier octet des données : la plus petite adresse paire chargée au-delà du code
     const at = [], skipped = [], unsure = [];
@@ -262,6 +265,7 @@ const Slot = (() => {
       if (yes) at.push(o); else skipped.push(o);
       if (o >= data && !near) unsure.push(o);
     }
+    unsure.push(...odd);
     return { at, skipped, unsure, code, data };
   }
   /* Le même mot de poids faible avec des poids forts voisins : une suite d'instructions, pas une liste d'adresses */
@@ -1119,7 +1123,7 @@ const mo = n => (n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1
 const S = { step: 'reset', versions: [], sel: null, half: null, demo: null, session: null, dev: null, found: null, todo: null, err: null, saved: null, busy: false, back: false };
 
 /* ---------- Journal ---------- */
-const BUILD = '30/12/2026, 3097ed8a', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
+const BUILD = '30/12/2026, 754489ad', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
 const since = t => t ? ((performance.now() - t) / 1000).toFixed(1) + ' s' : '?';
 const named = v => !v ? 'aucune' : label(v) + (v.demo ? ' (démo)' : '');
 /* Recopie ce que la séance USB a appris, avant qu'elle soit fermée */
