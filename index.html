@@ -112,7 +112,7 @@ pre{background:#0b0906;border:1px solid var(--line);border-radius:8px;padding:10
   <details><summary>Où sont les fichiers de Goldware ?</summary>
     <p>Sur le PC, dans <code>Goldware\flasher\versions</code>. Dépose le dossier d’une version sur la page, ou choisis ses deux fichiers : <code>.B.dfu</code> et <code>.slotB.bin</code>. Si Goldware est encore dans la calculatrice, tu n’en as pas besoin.</p></details>
   <details><summary>Est-ce risqué ?</summary>
-    <p>La page n’écrit que dans la partie réservée à Goldware. Le logiciel officiel n’est jamais modifié : RESET y revient toujours. Tout est relu après écriture, et rien n’est envoyé sur Internet.</p></details>
+    <p>La calculatrice a deux emplacements. La page n’écrit que dans celui qui ne tourne pas : le logiciel officiel en marche n’est jamais modifié, et RESET y revient toujours. Tout est relu après écriture, et rien n’est envoyé sur Internet.</p></details>
   <details id="djournal"><summary>Journal technique</summary>
     <p>Les détails de la page, de l’USB et de la calculatrice, sans son numéro de série. Il reste ici : rien ne part tout seul.</p><pre id="log" tabindex="0"></pre><button class="filej">Prendre le fichier</button></details>
   <p id="demoline"><button id="demo">Essayer la démo</button></p>
@@ -210,10 +210,95 @@ const Journal = (() => {
 </script>
 <script>
 'use strict';
+/* Goldware existe pour l'emplacement B. Quand le logiciel officiel tourne en B, la seule place libre est A (docs/build/README.md
+ * d'Epsilon : « With an inactive slot A… »). Les deux images sont identiques à une chose près : chaque adresse de l'emplacement
+ * y est décalée de 0x400000. Ce fichier retrouve ces adresses dans l'image B et les décale, ou fait l'inverse.
+ * Vérifié sur des images A et B compilées depuis la même source : résultat identique octet pour octet (tests/slot.test.js). */
+const Slot = (() => {
+  const SHIFT = 0x400000, B0 = 0x90400000, USER = 0x10000, APPS = 0x160000, KEEP = 0x3f0000, END = 0x400000;
+  const r16 = (b, o) => b[o] | b[o + 1] << 8, r32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+  /* Mots désignés par une instruction qui charge une constante (LDR, LDR.W, LDRD, VLDR relatifs au PC). On suit les
+   * instructions une à une, en sautant les constantes déjà désignées, pour ne pas lire une moitié d'instruction. */
+  function literals(b, end) {
+    const m = new Uint8Array((b.length >> 2) + 1), hit = a => { if (a >= 0 && a + 4 <= b.length && !(a & 3)) m[a >> 2] = 1; };
+    for (let i = 0x40; i + 3 < end; i += 2) {
+      if (!(i & 3) && m[i >> 2]) { i += 2; continue; }
+      const x = r16(b, i), pc = (i + 4) & ~3;
+      if (x >> 11 === 9) { hit(pc + (x & 255) * 4); continue; }
+      if (x < 0xe800) continue;
+      const y = r16(b, i + 2); i += 2;
+      if (x === 0xf8df) hit(pc + (y & 0xfff)); else if (x === 0xf85f) hit(pc - (y & 0xfff));
+      else if ((x & 0xff3f) === 0xed1f && (y >> 8 & 14) === 10) { const a = pc + (y & 255) * (x & 0x80 ? 4 : -4); hit(a); if (y >> 8 & 1) hit(a + 4); }
+      else if ((x & 0xfe7f) === 0xe85f && x & 0x120) { const a = pc + (y & 255) * (x & 0x80 ? 4 : -4); hit(a); hit(a + 4); }
+    }
+    return m;
+  }
+  /* Fin du code : au-delà, plus d'appels de fonctions (BL) vers l'intérieur de l'image */
+  function lastCode(b) {
+    let n = 0, last = 0, from = 0;
+    for (let i = 0; i + 3 < b.length; i += 2) {
+      if (i - from >= 1024) { if (n >= 8) last = i; else if (last && i - last >= 8192) break; n = 0; from = i; }
+      const x = r16(b, i); if (x >> 11 !== 30) continue;
+      const y = r16(b, i + 2); if ((y & 0xd000) !== 0xd000) continue;
+      const s = x >> 10 & 1, i1 = ~((y >> 13 & 1) ^ s) & 1, i2 = ~((y >> 11 & 1) ^ s) & 1, d = (s << 24 | i1 << 23 | i2 << 22 | (x & 0x3ff) << 12 | (y & 0x7ff) << 1) << 7 >> 7, t = i + 4 + d;
+      if (t >= 0 && t < b.length) n++;
+    }
+    return last;
+  }
+  /* Adresses de l'emplacement `from` (0x90400000 = B, 0x90000000 = A) dans une image du logiciel */
+  function findUser(b, from) {
+    const base = from + USER, end = base + b.length, ext = new Set([from + APPS, from + KEEP, from + KEEP + 1024, from + END]), n = b.length >> 2, cand = new Uint8Array(n + 1);
+    for (let w = 0; w < n; w++) { const v = r32(b, w * 4); if ((v >= base && v < end) || ext.has(v)) cand[w] = 1; }
+    const lit = literals(b, b.length), code = lastCode(b);
+    let data = end; for (let w = 16; w < code >> 2; w++) if (cand[w] && lit[w]) { const v = r32(b, w * 4); if (!(v & 1) && v >= base + code - 1024 && v < data) data = v; }
+    data = data === end ? code : data - base; // premier octet des données : la plus petite adresse paire chargée au-delà du code
+    const at = [], skipped = [], unsure = [];
+    for (let w = 0; w < n; w++) if (cand[w]) {
+      const o = w * 4, v = r32(b, o), t = v - base; let run = 1; for (let k = w; cand[k - 1]; k--) run++; for (let k = w; cand[k + 1]; k++) run++;
+      const inCode = o < 0x40 || lit[w] || (run >= 3 && !opcodes(b, cand, w));
+      let near = false; for (let k = 1; k < 64 && !near; k++) near = !!(cand[w - k] || cand[w + k]);
+      const inData = ext.has(v) || (t < code - 1024 ? !!(v & 1) : near || !(v & 3));
+      const yes = o < code - 1024 ? inCode : o < data ? inCode || inData : inData;
+      if (yes) at.push(o); else skipped.push(o);
+      if (o >= data && !near) unsure.push(o);
+    }
+    return { at, skipped, unsure, code, data };
+  }
+  /* Le même mot de poids faible avec des poids forts voisins : une suite d'instructions, pas une liste d'adresses */
+  const opcodes = (b, cand, w) => [w - 1, w + 1].some(k => cand[k] && r16(b, k * 4) === r16(b, w * 4) && r32(b, k * 4) !== r32(b, w * 4));
+  /* Logiciel : renvoie l'image décalée et de quoi vérifier. Une image inattendue est refusée plutôt que convertie au hasard. */
+  function user(b) {
+    const f = findUser(b, B0), ok = f.at.length > 20000 && f.at.length < 90000 && f.skipped.length < 200 && f.unsure.length <= 16 && f.data > 0x60000 && f.data < b.length - 0x20000;
+    const info = `${f.at.length} adresses décalées, ${f.skipped.length} nombres ressemblants laissés, code jusqu’à +0x${f.data.toString(16)}, isolés : ${f.unsure.map(o => `+0x${o.toString(16)}=${r32(b, o).toString(16)}${f.at.includes(o) ? ' décalé' : ' laissé'}`).join(', ') || 'aucun'}`;
+    return { ok, info, data: ok ? moved(b, f.at, -SHIFT) : null };
+  }
+  /* Jeux : liste exacte des octets à changer, obtenue en liant le pack v14 pour B et pour A. Toujours la même opération :
+   * l'octet perd 0x40 (0x9056… devient 0x9016…). On contrôle chaque position, et qu'il reste le même nombre de nombres
+   * ressemblants : si une seule ne va pas, ce n'est pas ce pack et on ne le touche pas. */
+  const PACK = { size: 2604724, n: 8002, extra: 267, t: 'lirUBQQEBPQEsAQImAXEAfQCvAmwB+wLBAQIBDRoBEwEGDgIPGBUpAWwEpAGBKwV4AQEmAYEBAQEBAQEBAQEBAQEBAQEBMQIDCAEBAisBgQIBAQICAQEBAQ0BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBJQGEASgBwT0AqgEfAQ4SCT4AtACBHhIkAawAQS8AoQE4AIEbNQBQAT8AcQBBIQGBAQEuAkIEAQMBASMBQwEBAicBgQEBAQEEAQECAgEBAQEBAQEBAh8BAQEBAS4Byz8ATQ0+AFsBPgEBAScAQTEBQQIBAQEBAQIDAQEBAQEBAgEBAQEBAQIuAIEBAQIBAQEBAQEBAgEkAIEBAQEBAQEBAQEBAQEBAQEBAQESAR8RCAEOAQEnAGEAgQEBAQEBAQEBAQEBAQEBAQEBAQEBGAEBAQEBAQEBAQEBASwApQDyAkIsATAAowG6AX0DeQggAeMCqQL6A0IpArsBbA9gAIEBAwExAEcFNQG+AgEBKwEBASkCQQIBASkBgT8DQgErAQIBAQEhBAEkAgEBIgBBEQEmAEEsAEEzAEE6AIE1AEEBATkAQS4AwTcAwSgAcALBAQEBPgXPKgBJATstgEICAiwAQQEBAQEBAgIlAgICAQIRAQIBKQYCAQEBARICOwBBAQEBAQEBAQEBAQEBAQEBAQIBAQEBAQEBAQEBAQEBAQEBAQEgAEIcAhECGwECAR0CIQBBAgEQAhkCHQIdAhsCFwIcAhsCGAIUAhICEgIdAhACEAIbAhwCIgBBAgEoAEECARcBAgEmAEECASkAQQIBGgECASIAQQIBGAECASUAQQIBIQBBAgEWAhYCGAIDMQS6BmcBpQfBAQEBAQMBLQGBMAPBMgGBMg2fLQH9A0Q8BUEkAakCgScEAzwCBDcAbAFBAQEBAQErAEgCAisDQgY7AQEBAQQBATYBwSkAQyICAwIBAQEBAwEBAQEBAgIpAYEBAQEBAQECAgEBAgEBAQI4AZEBAgQBAQEBAQEBAT4BiQEDMgECMwCCJACBJQGUJAPBOgDEBTkA4wGHMAGBAgEkAYEBATYCfgFjAeIDCAEBAQEjAHQBQQEBIgDBAikBASgAgjoBwQEhAP0A3DUBgQE5A0QsAbQBsgE/AcMBLwFFAQMCMQFBAwEnA24BAQEtAcICAgErAEEBAQEBASYBCgIBLgXBNQMhAP0AbQBBAgE4AbsJQQICKwI7BQokAT8FcgIlAnsDgjsBMgEnBgYrAcI0AvgB6wCBAQEBAQEBOAGRJQGDBAEBAToBgw0COQEBAQEBAQEBBgEBIyXAwQEBAQEBAQEBAS8wwMEBAQEBAQEBAQE+NwCBAQEBAQEBAQEBNzWAgQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEJAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBBgEBAQEBAQEBAQEBAQEBAQEBAQEBAQ0BAQENAQEBDQEBAQ0BAQENAQEBDQEBAQ0BAQENAQEBDQEBAQEMAQEBAQwBAQEBMwBBASA6wEMDNySBwQIBAgECAQIBAgECAQIBAgECAQIBAgECAQIBAgE3AsE1DAI3AX8H4Qa2AsEzBTsI5gVBOQoBPAF3AKQAQRYBLACBLALBFSQBCgEkAcEBNgIBAQEBMgEBIQJlAToE/ADyAIEVAgEBKgECAQEFOgGBAgEBAQIKAS0BgQEBMQGBAQEKMAFCAgECNQWBAQECMQGCAQEBBAkBAQEBLgGBAQEBBQEBPwHBAQEBAT4BQwEKKwEBBwMxA2IG8gehAfkDQgEBAQc7AUEBAgEBAQU+AeYBgQICAgIFLQIBAQEFOwC1AUIJATwAQQEBAQEmAMYsAQEBAQEBAQEBAQEiAIE8AsEBJwSDNQCBAQEiAQEBAQEgAEglAgEBATwBwQEBAQEBMwCCJgUCMAHBIwCGBhwBAQE+AUEBCAEJMwBBAQE1AMEBAS4BtQBBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEFAQEBAQEBAQEBATUAwTYAQTsB6AFDAToAQQEBATABAQECAQEBAQE0AMECMAIxAfcBwgELMQGBBCwBhwEBOgFFAQIrAYIBBiYBAQEBAQEBAQEBAQEBAQEBAQEBASYAQQEOAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQErASEB8wM4AoM7AaEBRAIuAQEqAYEGNAGsATMBoQOFAToBQQoBOgCpAMEWAQEBASQAsQFfAR8xAPgAsQC2AI8sAYEBNwDlAHMAgQEvAEICAQEIASMBdQJwAW4BOQD5AEI+AIEiAOQAQjkCETgByAEtAcUsAQEBAQEBJwBBMADBAQE3AUQEAQEDAQEBJwGBAgEBAQEBAgEBAQEBAgEBAQIBAgEBAQElAYMBAQEBAQIBAQIBAQEBAQEBLwEBAwMBBAEuAUEBAQQBAQEBAQMBAQIBAQMBAQIBASoBAQEBAQEBAQEBAQEBAQEBAgIBAQIBAQEBMQDNIQDBAQEHKQGEOgGBFQEXAysAQwM9AmsAaACBLABUKACwAEEBKgECAQIBIgFDAQEBAQEBAgEBAQIBAQEBAQE1AQEBAgEBAQEBAQEBAQEBAQEBAQEBAQIBAQEBAT4BQQEBAQECAgEBAQECATEBgQEBAQEBAQMBAQECAQEBAQE8AUEBAgEBAQEBAQIBAQELAQInAQIBAQEBAQMBAQEBECIAXQErAEEBAS4BwTYB6wEBAQEBAgE3AUEBAQEBAj4BgT8AxTIF9wXBPw+oAWUDgSELIgBBJgzgA7gGuAE8BHUBPQNBOAFDIwJCKwJBOQJBAQMtAbsA7QOkAcEBAxIEOAHBNQF+AGIDASoAgQEBAQEBAQEBAQEBAQEBAQEBPQDBAQEBAQEBAQEBAQEBAQEEAQEVASsBwQIBAwIgAwE/B0UBAQEBASYDAQoBLQGFLQGBAQE/CqMBwQQFAQECAz8BQQEBAgYBAgI8AEEEAQMBAScBQwMEAQIBASIAgQEFKQM/CQEBAT8BOAtBAQEBLAa0AagCgQE0KoHBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDATYEwQEBAQEBAQIBAQEBAQEBAQEBAQEBAQEBAwEBAQEBAQQEBAQBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBBQEBAQEBCQIEAQEBAQEBAQECAQECAQEBAQMDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQQEAQEBAQECAgICAgIBBQEBAQEBIQBBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBATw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BQQIBAQEBAQEBAQEBAQEBLAGBAQIBAQEBAwEBASYAggEBAQEBAQEBAgE7AgMBAQIDAwIBAQIBAicBQQIBAgEBAQICAQECAQECAgEBIgFDAQEBAgICAgECATgBQwEBAQECAQEwAUEBAQEBAQMCAQEBAQICAQI0AUEBAQEBAQECAQIuAUECAQMDAgMCAQE+ATgBQQE8AX4BQSk9QEEBAQEBAQEBAQEBAQEBAQYGBgYGBgYGBgYGBgYGBgYGIgBBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEJAQEBAQEBAQwBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAQIBAgEyDAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEGAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEEAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBMQBBIxcBAjUAtwMIATIAbwKBAQEBAwEhBQEBASYDggECKwDBKAHBOAQBIQCBAQEpAcQ7AcEBAgIBAQECAgEzAkEBAQEGAQU9AMUBAT0AZAEBAQEBASkAggIBAQEBAQEBATkAcgJBAgEsAIEBAQEBAQEBKgEBAgEBAQEBAQMGAgEBAQEBAQEBAQECAgIBAgEBOQBBAQQBAQEBAQEBAS4AewBBNwGBAQE/A0E/A8EEMwDBASUFQSEKwi0DQwIBAgEjAUsCNAFCASIvwUEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEnH8EBAQEBAQoBAQE4AEEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQsBAwEDAQMBAwEDAQMBAwEDAQMBAgEBAQIBAgECAQMBAwECAQMBAwEDAQMBAwEDAQgBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQIBAQEDAQMBHAE2CoMqAbwDyAEyAH0BQQEBPAHCAQE/ASUCQgEBAgEBAwEBMgGGNgECAQEBAgMrAQMCBwUBAS4BbyuAQQEBAgEHAQEBAQIGAQUBAQQBAQEHAQIBMgKBOg8COQJ6AW0D4QG6AfwJZQGkAq8D6gC8AEMyAMEBASUBQQEBCj4FKgCBAi4EsgBiAPEGKALNDDIKMg5DMAJhBkcFAyUBpwBoAkEBAQIuAXABugGDATIBQgY9AXQBAgQBAQECKwEDAgMBMAEBAgEwA0gBMgB3AIEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBBgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAScCQj4BAQEBAQEBAQEBASEAQQYiAMEBAQEBAScAQQEBATUCMzZAwQIBAgECAQIBAgECAQIBAgECAQIBAgECAQIBJCGAgSMAwQEBAQEBAQEBAQEBAQIBAgEnCYE3Bp8CLgCvAMEBAQEBAQEBAggxAXoAiAEyAHYAvQEBAQEtAFQiAbsBQgEBNgBBAQE5AKwAkiwAcgPBARgUJwFBAQEBAQEBAQIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBATcBQQECAQEBAQEDAQEBAT4BQQEBAQEBAQEBAQEBAQEBAQEBAgEBAQEBASsBQQECAQEBAQEBAQEBATQBawCBAQEBAQEBLQDBNQCBAgEBAQIBAgEBAQIBAgEBAQEBAgEBAQIBAQECAQEBAgECAQEBAgEBAT0mgIEBAQEBAQEBAQwBAgECAS4AQQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEdASwExwEwAi0CBQEpAUEtAMMNGDIGRDQCwQU/CHwBpwb5AQMBAQEOPgEBMgBBAgEuAEEkAMIJLABBOAEBAQEBAgEBAQIBNwGBAQEEAQEBAQEDAgEBAQEkAYECAQEEAQEEAgYBATsBQQEBAgMBAQEBKwDBAQEBAgEBASQAQwU6AcEPIgCBIwOEEAUBAiIErAQyBIwBNw8CJgEIATIAcQC5AEIhA8cBAwI5AXUBQyEEAQEBGQE8AIEoBq0sQEEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBAQEBAQIBAQEBIwDBAQEDAQEBAQEBAQECAQUBAgENAQEBAQEBAQEBAQEBAQEBAQEBAS0BAQEBAQERATUGtwKCOQG7AXUHAQEBAS4DwSwAwT8A+QBBAjIAcg4oALgEQQUqBMIiBS8PzSAAgQEBMgFDBD0CwgIHCQICAiEBQQIBAgExAYQDAQQBAQEBAQIBASMAQQEBAgEBATI3wIECAQIBAgEjAMEBASQlwEEBAT8AQTEHwToCyAEuAcECAQEBAQEBAQEBAQEBBCMB5AECKQDBDR8CMwJBASMBAQEsFgEBNAhBASUIwQExBgEjDIErAwEBAgEFAQEBBC4BAgEBAQEBAQEBAQEBAQEBAgIwAboBQQ0fAjcCAQEhAQEBNRKBAT0IQQEsCMEBNAYBAQEEAS0LASMDBAIGAQEBAQEBAQEBASABwQEBAQEBAQEBAzwAQQEuAGcCgjQAwQ0fAioCQQE8AMEBIhGBATMHwQE8CAEBJwXBOgXBAQUBAQIEAgECAQEFAQECBAIBAgEBAQQBAQIEAgECAQEBBAEBAgQCAQIBAQEEAQECBAIBAgEBBQEBAgQCAQIBAQEEAQECBAIBAgEBAQQBAQIEAgECAQEBBAEBAgQCAQIBAQUBAQIEAgECAQEBBAEBAgQCAQIBAQEEAQECBAIBAgEBAQQBAQIEAgECAQEBBAEBAgQCAQIBAQEEAQECBAIBAgEBAQQBAQIEAgECAQEBBAEBAgQCAQIBAQEEAQECBAIBAgEBBQEBAgQCAQIBAQUBAQIEAgECAQEFAQECBAIBAgEBAQQBAQIEAgECAQEFAQECBAIBAgEBBQEBAgQCAQIBAQEEAQECBAIBAgEBAQQBAQIEAgECAQEBBAEBAgQCAQIBAQEEAQECBAIBAgEBAQQBAQIEAgECAQEBBAEBAgQCAQIBAQEEAQECBAIBAgEBAQQBAQIEAgECAQEBBAEBAgQCAQIBAQUBAQIEAgECAQEBBAEBAgQCAQIBAQEEAQECBAIBAgEBAQQBAQIEAgECAQEBBAEBAgQCAQIBAQEEAQECBAIBMQCBAgEBAQEBAQEBAQEmAMECAQEBAQEBAQEBAQ=' };
+  function pack(b) {
+    if (b.length < PACK.size || b.length > PACK.size + 8) return { ok: false, info: `taille ${b.length} au lieu de ${PACK.size}` };
+    const s = atob(PACK.t), at = []; for (let i = 0, o = 0; i < s.length;) { let d = 0, k = 0, c; do { c = s.charCodeAt(i++); d |= (c & 127) << k; k += 7; } while (c & 128); o += d; at.push(o); }
+    const own = new Set(at); let bad = 0, extra = 0;
+    for (const p of at) if (!(b[p] >= 0x40 && ((p & 3) === 2 && b[p + 1] === 0x90 || b[p - 2] === 0xc9 && b[p - 1] === 0xf2))) bad++;
+    for (let o = 0; o + 4 <= PACK.size; o += 4) { const v = r32(b, o); if (v >= 0x90400000 && v <= 0x90800000 && !own.has(o + 2)) extra++; }
+    const ok = !bad && extra === PACK.extra && at.length === PACK.n, info = `${at.length} adresses attendues, ${bad} mauvaise(s), ${extra} nombres ressemblants (${PACK.extra} attendus)`;
+    if (!ok) return { ok, info };
+    const c = b.slice(); for (const p of at) c[p] -= 0x40; return { ok, info, data: c };
+  }
+  function moved(b, at, by) { const c = b.slice(); for (const o of at) { const v = (r32(b, o) + by) >>> 0; c[o] = v; c[o + 1] = v >>> 8; c[o + 2] = v >>> 16; c[o + 3] = v >>> 24; } return c; }
+  return { SHIFT, B0, findUser, moved, user, pack, r32 };
+})();
+</script>
+<script>
+'use strict';
 /* Goldware Flasher (web) : moteur USB.
  * Parle le protocole DfuSe de la NumWorks N0120 par WebUSB.
- * Règle absolue : aucune écriture ni aucun effacement hors de 0x90410000–0x90800000 (partie Goldware, emplacement B).
+ * Règle absolue : on n'écrit que dans l'emplacement qui ne tourne pas, et jamais dans son noyau.
+ *   Logiciel officiel en A (cas de Golden) : 0x90410000–0x90800000. Logiciel officiel en B : 0x90010000–0x90400000.
+ *   Partout ici, les adresses sont celles de B ; `by` les décale vers A au dernier moment (voir slot.js).
  * Référence : haussmann/data/device/dfu.py et ion/src/device/shared/usb/dfu_interface.cpp d'Epsilon 24.5.0. */
+/* global Slot */
 const GW = (() => {
   const K = Object.freeze({
     VID: 0x0483, PID: 0xa291, BCD: 0x0120,
@@ -281,14 +366,15 @@ const GW = (() => {
   const sha256 = async b => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('');
 
   /* ---------- Garde-fous d'adresses ---------- */
-  function assertWritable(addr, len) {
-    if (!Number.isInteger(addr) || !Number.isInteger(len) || len <= 0 || addr < K.USER || addr + len > K.END) {
+  const okBy = by => by === 0 || by === -Slot.SHIFT;
+  function assertWritable(addr, len, by = 0) {
+    if (!okBy(by) || !Number.isInteger(addr) || !Number.isInteger(len) || len <= 0 || addr < K.USER + by || addr + len > K.END + by) {
       throw new GwError('hors-zone', `écriture refusée : ${hex(addr)} + ${len}`);
     }
   }
-  function assertReadable(addr, len) {
+  function assertReadable(addr, len, by = 0) {
     const header = (addr === K.KERNEL_A || addr === K.KERNEL_B) && len === 32;
-    if (!header && !(Number.isInteger(addr) && len > 0 && addr >= K.USER && addr + len <= K.END)) {
+    if (!header && !(okBy(by) && Number.isInteger(addr) && len > 0 && addr >= K.USER + by && addr + len <= K.END + by)) {
       throw new GwError('hors-zone', `lecture refusée : ${hex(addr)} + ${len}`);
     }
   }
@@ -342,13 +428,13 @@ const GW = (() => {
   }
 
   /* En-tête du logiciel (userland_header.h). Renvoie la raison du refus, ou null. */
-  function userlandProblem(d) {
+  function userlandProblem(d, by = 0) {
     if (d.length < 4096) return 'trop court';
     if (d.length > K.APPS - K.USER) return 'trop gros : il déborderait sur les jeux';
     if (u32(d, 0) !== K.M_USER || u32(d, 44) !== K.M_USER) return 'en-tête absent';
     if (ascii(d, 4, 8) !== K.EPSILON) return `prévu pour Epsilon ${ascii(d, 4, 8) || '?'} au lieu de ${K.EPSILON}`;
     if (u32(d, 12) !== K.STORAGE || u32(d, 28) !== K.APPS_RAM) return 'organisation de la mémoire différente de l’officielle (Home planterait)';
-    if (u32(d, 20) !== K.APPS || u32(d, 24) !== K.KEEP || u32(d, 36) !== K.KEEP) return 'prévu pour un autre emplacement que Goldware (B)';
+    if (u32(d, 20) !== K.APPS + by || u32(d, 24) !== K.KEEP + by || u32(d, 36) !== K.KEEP + by) return 'prévu pour un autre emplacement que Goldware (B)';
     return null;
   }
   /* Longueur utile des applis à la suite (elles commencent sur des blocs de 64 Kio). read(o,n) → octets */
@@ -392,13 +478,13 @@ const GW = (() => {
   }
 
   /* ---------- Versions connues (empreintes du journal de Goldware) ----------
-   * Le journal ne garde que le début et la fin des SHA-256. size = taille dans le .dfu (complétée à 8 octets). */
+   * Le journal ne garde que le début et la fin des SHA-256. a : début de l'empreinte de la même version compilée pour A. size = taille dans le .dfu (complétée à 8 octets). */
   const USERS = [
     { id: 'HB18', h: ['81c56997', 'f2cb'], size: 1363624, pack: 'v14' },
     { id: 'HB17', h: ['190e5e47', '5a6a'], size: 1363592, pack: 'v14' },
-    { id: 'HB7', h: ['3028a72c', '7f8b'], size: 1362816, pack: 'v11' },
-    { id: 'HB5', h: ['42e43003', 'd824'], pack: 'v10' },
-    { id: 'HB3', h: ['57b7f36e', '57e6'], size: 1340648, pack: 'v9' },
+    { id: 'HB7', h: ['3028a72c', '7f8b'], a: '2f6dd356f1dc47a1', size: 1362816, pack: 'v11' },
+    { id: 'HB5', h: ['42e43003', 'd824'], a: '3abc50223be6787d', pack: 'v10' },
+    { id: 'HB3', h: ['57b7f36e', '57e6'], a: '46e7039321cb1e0b', size: 1340648, pack: 'v9' },
   ];
   const PACKS = [
     { id: 'v14', h: ['d09ed5cd', '11c8'], size: 2604724 }, { id: 'v13', h: ['1caf561a', 'eb'], size: 2604724 },
@@ -407,12 +493,12 @@ const GW = (() => {
   ];
   const hit = (sha, list) => list.find(k => sha.startsWith(k.h[0]) && sha.endsWith(k.h[1]));
   /* d : image exacte d'un fichier, ou toute la zone lue sur la calculatrice (fromFlash) */
-  async function identifyUser(d, fromFlash = false) {
+  async function identifyUser(d, fromFlash = false, by = 0) {
     let end = d.length; if (fromFlash) while (end > 4096 && d[end - 1] === 255) end--;
     const sizes = fromFlash ? [...new Set([...USERS.map(k => k.size).filter(Boolean), Math.min(d.length, Math.ceil(end / 8) * 8)])] : [d.length];
     for (const s of sizes) for (let k = 0; k < 8 && s - k <= d.length; k++) {
       if (k && !fromFlash && d[s - k] !== 0) break; // on n'enlève que le remplissage (zéros)
-      const known = hit(await sha256(d.subarray(0, s - k)), USERS);
+      const sha = await sha256(d.subarray(0, s - k)), known = by ? USERS.find(u => u.a && sha.startsWith(u.a)) : hit(sha, USERS);
       if (known) return { ...known, size: s };
     }
     return null;
@@ -436,7 +522,7 @@ const GW = (() => {
 
   const RING = 48;
   class Dfu {
-    constructor(dev, log = () => {}) { this.dev = dev; this.log = log; this.dead = null; this.timeout = 30000; this.minWait = 1; this.ring = []; this.n = 0; this.stats = {}; this.slow = 0; this.t0 = performance.now(); }
+    constructor(dev, log = () => {}) { this.dev = dev; this.log = log; this.dead = null; this.timeout = 30000; this.minWait = 1; this.by = 0; this.ring = []; this.n = 0; this.stats = {}; this.slow = 0; this.t0 = performance.now(); }
     /* Garde les derniers échanges USB, à recopier dans le journal si quelque chose casse. */
     async _io(what, dir, request, value, len, sent, send) {
       const t = performance.now(), rec = { n: ++this.n, at: t - this.t0, what, dir, request, value, len, sent: sent && sent.slice(0, 12), res: 'sans réponse' };
@@ -544,7 +630,7 @@ const GW = (() => {
     }
     setAddress(addr) { return this._exec(0, new Uint8Array([0x21, ...le32(addr)]), `adresse ${hex(addr)}`); }
     async read(addr, len, tick = () => {}) {
-      assertReadable(addr, len);
+      assertReadable(addr, len, this.by);
       await this.setAddress(addr); await this.abort();
       const out = new Uint8Array(len);
       for (let off = 0, block = 2; off < len; block++) {
@@ -557,13 +643,13 @@ const GW = (() => {
       return out;
     }
     async erase(addr) {
-      assertWritable(addr, K.SECT);
+      assertWritable(addr, K.SECT, this.by);
       if (addr % K.SECT) throw new GwError('hors-zone', `effacement non aligné : ${hex(addr)}`);
       // Un effacement refusé reste en attente dans la calculatrice jusqu'au débranchement : on coupe tout.
       await this._exec(0, new Uint8Array([0x41, ...le32(addr)]), `effacement ${hex(addr)}`, 'effacement-refuse');
     }
     async write(addr, data, tick = () => {}) {
-      assertWritable(addr, data.length);
+      assertWritable(addr, data.length, this.by);
       for (let off = 0; off < data.length; off += K.BLOCK) {
         const d = data.slice(off, off + K.BLOCK);
         if (!allFF(d)) { // la flash effacée vaut déjà 0xFF
@@ -574,7 +660,7 @@ const GW = (() => {
       }
     }
     async leave() {
-      await this.setAddress(K.USER);
+      await this.setAddress(K.USER + this.by);
       await this.out(DN, 2, null, 'redémarrage');
       try { const s = await this.status('redémarrage'); this.log(`Réponse au départ : état ${named(STATE, s.state)}, erreur ${named(STATUS, s.status)}`); }
       catch (e) { this.log(`Départ : elle a coupé la liaison (${e.detail || e.message}), c’est normal`); }
@@ -600,6 +686,7 @@ const GW = (() => {
   function runningSlot(l) {
     const a = l.some(s => s.addr === K.KERNEL_B), full = l.some(s => s.addr === K.KERNEL_A), b = full || l.some(s => s.addr === 0x90430000);
     if (a && !b) return 'A';
+    if (!a && !b && l.some(s => s.addr === 0x90030000)) return 'A tiers';
     if (b && !a) return full ? 'B officiel' : 'B'; // un logiciel tiers n'a pas accès à l'autre emplacement
     return '?';
   }
@@ -607,7 +694,7 @@ const GW = (() => {
 
   /* ---------- Séance avec une calculatrice ---------- */
   class Session {
-    constructor(dev, log = () => {}) { this.dfu = new Dfu(dev, log); this.dev = dev; this.log = log; this.cache = new Map(); }
+    constructor(dev, log = () => {}) { this.dfu = new Dfu(dev, log); this.dev = dev; this.log = log; this.cache = new Map(); this.by = 0; this.made = new Map(); }
 
     async open() {
       const d = this.dev, bcd = d.deviceVersionMajor << 8 | d.deviceVersionMinor << 4 | d.deviceVersionSubminor;
@@ -617,9 +704,11 @@ const GW = (() => {
       await this.dfu.open();
       const l = await this.dfu.layout(), slot = this.slot = runningSlot(l);
       this.log(`Logiciel en marche : emplacement ${slot}. Zones inscriptibles : ${l.map(s => hex(s.addr) + '–' + hex(s.end) + (s.ok ? '' : ' (lecture seule)')).join(', ') || 'illisibles'}`);
-      if (slot === 'B') throw new GwError('goldware-tourne');
-      if (slot === 'B officiel') throw new GwError('officiel-b');
-      if (slot !== 'A' || !covers(l, K.USER, K.END)) throw new GwError('zones', JSON.stringify(l.map(s => hex(s.addr))));
+      if (slot === 'B' || slot === 'A tiers') throw new GwError('goldware-tourne');
+      // L'officiel tourne en B : il est protégé, et c'est A qui est libre. Goldware y sera converti.
+      if (slot === 'B officiel') this.by = this.dfu.by = -Slot.SHIFT;
+      this.log(`Emplacement libre pour Goldware : ${this.by ? 'A' : 'B'}, ${hex(K.USER + this.by)}–${hex(K.END + this.by)}`);
+      if (!['A', 'B officiel'].includes(slot) || !covers(l, K.USER + this.by, K.END + this.by)) throw new GwError('zones', JSON.stringify(l.map(s => hex(s.addr))));
       await this.dfu.toIdle();
       this.kernels = {};
       for (const [k, at] of [['A', K.KERNEL_A], ['B', K.KERNEL_B]]) {
@@ -627,15 +716,26 @@ const GW = (() => {
         const v = u32(h, 8) === K.M_KERNEL && u32(h, 28) === K.M_KERNEL ? ascii(h, 12, 8) : '';
         this.kernels[k] = v; this.log(`Noyau ${k} : ${v || 'illisible'}${v ? ', révision ' + (ascii(h, 20, 8) || '?') : ''}, en-tête ${bytes(h, 32)}`);
       }
-      // C'est le noyau A qui tourne et qui lancera Goldware : celui de B ne sert pas.
-      this.epsilon = this.kernels.A; this.fit = fitOf(this.epsilon);
+      // C'est le noyau qui tourne qui lancera Goldware : l'autre ne sert pas.
+      this.epsilon = this.by ? this.kernels.B : this.kernels.A; this.fit = fitOf(this.epsilon);
       if (!this.fit || this.fit === 'vieille') throw new GwError(this.fit ? 'epsilon-vieille' : 'epsilon', this.epsilon || 'illisible');
       this.log(`Version officielle ${this.epsilon} : ${this.fit}${this.fit === 'exacte' ? '' : ', Goldware sera adapté'}`);
     }
     /* Les morceaux d'une version, prêts pour cette calculatrice */
-    parts(v) { return versionParts(v).map(p => p.kind === 'user' ? { ...p, data: withVersion(p.data, this.epsilon) } : p); }
+    parts(v) {
+      if (this.made.has(v)) return this.made.get(v);
+      let list = versionParts(v).map(p => p.kind === 'user' ? { ...p, data: withVersion(p.data, this.epsilon) } : p); this.noGames = false;
+      if (this.by) list = list.map(p => {
+        if (p.kind === 'keep') return p;
+        const r = Slot[p.kind](p.data); this.log(`Conversion pour l’emplacement A, ${p.kind} : ${r.ok ? 'faite' : 'REFUSÉE'}, ${r.info}`);
+        if (r.ok) return { ...p, data: r.data };
+        if (p.kind === 'user') throw new GwError('conversion', r.info);
+        this.noGames = true; return null; // des jeux qu'on ne sait pas convertir planteraient : on installe Goldware sans eux
+      }).filter(Boolean);
+      this.made.set(v, list); return list;
+    }
     async sector(at, tick = () => {}) {
-      if (!this.cache.has(at)) this.cache.set(at, await this.dfu.read(at, K.SECT, tick));
+      if (!this.cache.has(at)) this.cache.set(at, await this.dfu.read(at + this.by, K.SECT, tick));
       return this.cache.get(at);
     }
     async region(from, to, tick) {
@@ -644,7 +744,7 @@ const GW = (() => {
       return out;
     }
     /* Regarde ce qu'il y a dans l'emplacement B, sans rien écrire. */
-    async scan(progress = () => {}) {
+    async scan(progress = () => {}, mine = []) {
       const t0 = performance.now(); let done = 0, total = K.APPS - K.USER + K.SECT;
       const tick = n => progress(Math.min(1, (done += n) / total));
       const at = async o => (await this.sector(K.APPS + Math.floor(o / K.SECT) * K.SECT, tick)).subarray(0, 64);
@@ -653,8 +753,8 @@ const GW = (() => {
       let zone = await this.region(K.USER, K.APPS, tick);
       // Un Goldware déjà adapté à une autre version est ramené à l'original pour être reconnu.
       const wrote = ascii(zone, 4, 8);
-      if (u32(zone, 0) === K.M_USER && wrote !== K.EPSILON && fitOf(wrote)) { const back = withVersion(zone, K.EPSILON); if (await identifyUser(back, true) || has(back, 'GOLDWARE')) zone = back; }
-      const user = userlandProblem(zone); this.log(`En-tête en 0x90410000 : version « ${wrote || '?'} », ${bytes(zone, 48)}`);
+      if (u32(zone, 0) === K.M_USER && wrote !== K.EPSILON && fitOf(wrote)) { const back = withVersion(zone, K.EPSILON); if (await identifyUser(back, true, this.by) || has(back, 'GOLDWARE')) zone = back; }
+      const user = userlandProblem(zone, this.by); this.log(`En-tête en ${hex(K.USER + this.by)} : version « ${wrote || '?'} », ${bytes(zone, 48)}`);
       let end = 0, apps = [];
       for (let o = 0; o < K.KEEP - K.APPS;) {
         const h = await at(o); if (u32(h, 0) !== K.M_APP) break;
@@ -672,20 +772,28 @@ const GW = (() => {
       }
       const f = { hasUser: !user, why: user, stale: !user && wrote !== this.epsilon, hasPack: end > 0, packNames: apps.map(o => appName(packZone, o)).filter(Boolean) };
       if (f.hasUser) {
-        f.userId = await identifyUser(zone, true);
-        let n = f.userId?.size; if (!n) { n = zone.length; while (n > 4096 && zone[n - 1] === 255) n--; n = Math.min(zone.length, Math.ceil(n / 8) * 8); }
+        f.userId = await identifyUser(zone, true, this.by);
+        if (this.by) for (const v of mine) if (!f.mine && this._isHere(v, zone, packZone)) { f.mine = v; f.userId = v.userId || null; f.packId = v.packId || null; f.size = v.user.length; }
+        if (!f.userId && !f.mine && !has(zone, 'GOLDWARE')) { f.hasUser = false; f.why = 'un autre logiciel, sans doute l’officiel d’avant'; }
+        let n = f.size || f.userId?.size; if (!n) { n = zone.length; while (n > 4096 && zone[n - 1] === 255) n--; n = Math.min(zone.length, Math.ceil(n / 8) * 8); }
         f.user = zone.slice(0, n);
       }
-      if (f.hasPack) { f.packId = await identifyPack(packZone, [...PACKS.map(k => k.size).filter(Boolean), ...[1, 4, 8, 2048, K.SECT].map(n => Math.ceil(end / n) * n)]); f.pack = packZone.slice(0, f.packId?.size || Math.min(packZone.length, Math.ceil(end / 4) * 4)); }
+      if (f.hasPack) { f.packId = f.mine ? f.packId : await identifyPack(packZone, [...PACKS.map(k => k.size).filter(Boolean), ...[1, 4, 8, 2048, K.SECT].map(n => Math.ceil(end / n) * n)]); f.pack = packZone.slice(0, f.packId?.size || Math.min(packZone.length, Math.ceil(end / 4) * 4)); }
       this.log(`Goldware : ${f.hasUser ? `présent, ${f.user.length} octets, ${f.userId ? f.userId.id : 'non reconnu'}, sha256 ${await sha256(f.user)}` : 'absent (' + f.why + ')'}`);
       this.log(`Jeux : ${f.hasPack ? `présents, ${f.pack.length} octets, ${f.packId ? f.packId.id : 'non reconnus'}, sha256 ${await sha256(f.pack)}, applis : ${apps.map(o => `${appName(packZone, o) || '?'} (+0x${o.toString(16)}, ${u32(packZone, o + 24)} octets)`).join(', ')}` : 'absents, début de zone ' + bytes(first)}`);
       this.log(`Empreintes CRC32 des blocs lus : ${[...this.cache].sort((a, b) => a[0] - b[0]).map(([a, d]) => (a >>> 16 & 0xff).toString(16) + '=' + (allFF(d) ? 'vide' : crc32raw(d, d.length).toString(16).padStart(8, '0'))).join(' ')}`);
       this.log(`Lecture faite en ${secs(t0)}`);
       progress(1); this.found = f; return f;
     }
+    /* En A, une empreinte connue ne sert pas : on compare avec les versions gardées ici, une fois converties. */
+    _isHere(v, zone, packZone) {
+      if (!v.user) return false; let list; try { list = this.parts(v); } catch { return false; }
+      return list.every(p => p.kind === 'keep' || same(p.kind === 'user' ? withVersion(p.data, K.EPSILON) : p.data, (p.kind === 'user' ? zone : packZone).subarray(0, p.data.length)));
+    }
     /* Liste des blocs de 64 Kio à réécrire pour obtenir cette version. */
-    async plan(v, progress = () => {}) {
-      const parts = this.parts(v), out = [];
+    plan(v, progress) { return this._plan(this.parts(v), progress); }
+    async _plan(parts, progress = () => {}) {
+      const out = [];
       const total = parts.reduce((n, p) => n + Math.ceil(p.data.length / K.SECT) * K.SECT, 0); let done = 0;
       for (const p of parts) {
         assertWritable(p.addr, p.data.length);
@@ -695,7 +803,7 @@ const GW = (() => {
           progress((done += K.SECT) / total);
         }
       }
-      this.log(`Plan : ${out.length} bloc(s) de 64 Kio à écrire sur ${total / K.SECT} : ${ranges(out.map(b => b.addr))}`);
+      this.log(`Plan : ${out.length} bloc(s) de 64 Kio à écrire sur ${total / K.SECT} : ${ranges(out.map(b => b.addr + this.by))}`);
       return out;
     }
     async install(v, progress = () => {}) {
@@ -703,42 +811,47 @@ const GW = (() => {
         const why = p.kind === 'user' ? userlandProblem(p.data) : p.kind === 'pack' ? packProblem(p.data) : null;
         if (why) throw new GwError(p.kind + '-refuse', why);
       }
-      const todo = await this.plan(v), parts = this.parts(v), W = 4;
+      return this._install(this.parts(v), progress);
+    }
+    /* parts : images déjà prêtes pour l'emplacement libre, adresses de B */
+    async _install(parts, progress) {
+      const todo = await this._plan(parts), W = 4, real = a => a + this.by;
+      for (const p of parts) if (p.kind === 'user') { const why = userlandProblem(withVersion(p.data, K.EPSILON), this.by); if (why) throw new GwError('user-refuse', why); }
       const total = todo.reduce((n, s) => n + s.data.length * (W + 1), 0) + parts.reduce((n, p) => n + p.data.length, 0);
       let done = 0; const step = (phase, w = 1, kind) => n => progress({ phase, kind, ratio: (done += n * w) / total });
       const t0 = performance.now(); this.wrote = { done: 0, total: todo.length, retries: 0 };
-      for (const p of parts) this.log(`À installer en ${hex(p.addr)} : ${p.kind}, ${p.data.length} octets, sha256 ${await sha256(p.data)}${p.kind === 'user' ? `, version « ${ascii(p.data, 4, 8)} »` : ''}`);
+      for (const p of parts) this.log(`À installer en ${hex(real(p.addr))} : ${p.kind}, ${p.data.length} octets, sha256 ${await sha256(p.data)}${p.kind === 'user' ? `, version « ${ascii(p.data, 4, 8)} »` : ''}`);
       for (const [i, s] of todo.entries()) {
         const before = this.cache.get(s.addr); let ok = false;
         for (let tryNo = 1; tryNo <= 3 && !ok; tryNo++) {
           const mark = done;
-          this.cache.delete(s.addr); this.at = `bloc ${hex(s.addr)} (${i + 1}/${todo.length}), essai ${tryNo}`;
+          this.cache.delete(s.addr); this.at = `bloc ${hex(real(s.addr))} (${i + 1}/${todo.length}), essai ${tryNo}`;
           const t = [performance.now()], lap = () => t.push(performance.now());
-          await this.dfu.erase(s.addr); lap();
-          await this.dfu.write(s.addr, s.data, step('ecrit', W, s.kind)); lap();
-          const back = await this.dfu.read(s.addr, s.data.length, step('ecrit', 1, s.kind)); lap();
+          await this.dfu.erase(real(s.addr)); lap();
+          await this.dfu.write(real(s.addr), s.data, step('ecrit', W, s.kind)); lap();
+          const back = await this.dfu.read(real(s.addr), s.data.length, step('ecrit', 1, s.kind)); lap();
           ok = same(back, s.data); const times = `effacé ${Math.round(t[1] - t[0])} ms, écrit ${Math.round(t[2] - t[1])} ms, relu ${Math.round(t[3] - t[2])} ms`;
-          this.log(`${hex(s.addr)} ${ok ? 'écrit et relu' : 'DIFFÉRENT à la relecture'} (${i + 1}/${todo.length}, essai ${tryNo}) : ${times}`);
+          this.log(`${hex(real(s.addr))} ${ok ? 'écrit et relu' : 'DIFFÉRENT à la relecture'} (${i + 1}/${todo.length}, essai ${tryNo}) : ${times}`);
           if (!ok) {
             done = mark; this.wrote.retries++; this.log('  ' + diffText(s.data, back));
-            if (before && same(back, before.subarray(0, back.length))) throw new GwError('ecriture-refusee', hex(s.addr));
+            if (before && same(back, before.subarray(0, back.length))) throw new GwError('ecriture-refusee', hex(real(s.addr)));
           }
         }
-        if (!ok) throw new GwError('relecture', hex(s.addr));
+        if (!ok) throw new GwError('relecture', hex(real(s.addr)));
         this.wrote.done++;
       }
       this.cache.clear(); this.at = 'relecture finale';
-      for (const p of parts) { const back = await this.dfu.read(p.addr, p.data.length, step('verifie', 1, p.kind)); if (!same(back, p.data)) { this.log(`Relecture finale de ${p.kind} : ${diffText(p.data, back)}`); throw new GwError('relecture', 'relecture finale, ' + hex(p.addr)); } }
+      for (const p of parts) { const back = await this.dfu.read(real(p.addr), p.data.length, step('verifie', 1, p.kind)); if (!same(back, p.data)) { this.log(`Relecture finale de ${p.kind} : ${diffText(p.data, back)}`); throw new GwError('relecture', 'relecture finale, ' + hex(real(p.addr))); } }
       this.log(`Relecture finale identique. Installation faite en ${secs(t0)}, ${this.wrote.retries} bloc(s) recommencé(s)`);
       await this._leave();
       return todo.length;
     }
     async relaunch(progress) {
       if (!this.found?.hasUser) throw new GwError('rien-a-lancer');
-      if (this.found.stale) return this.install({ user: this.found.user }, progress); // le logiciel officiel a changé depuis : seul l'en-tête est réécrit
+      if (this.found.stale) return this._install([{ addr: K.USER, data: withVersion(this.found.user, this.epsilon), kind: 'user' }], progress || (() => {})); // le logiciel officiel a changé depuis : seul l'en-tête est réécrit
       await this._leave();
     }
-    async _leave() { this.at = 'redémarrage'; this.log(`Redémarrage sur Goldware demandé (saut à ${hex(K.USER)})`); await this.dfu.leave(); this.log(this.dfu.statsText()); this.at = ''; }
+    async _leave() { this.at = 'redémarrage'; this.log(`Redémarrage sur Goldware demandé (saut à ${hex(K.USER + this.by)})`); await this.dfu.leave(); this.log(this.dfu.statsText()); this.at = ''; }
     close() { return this.dfu.close(); }
   }
 
@@ -766,7 +879,7 @@ class FakeCalc {
   static userland(size = 1363624, seed = 1, over = {}) {
     const b = FakeCalc.noise(size, seed), K = GW.K, h = { 0: K.M_USER, 12: K.STORAGE, 16: 0xa000, 20: K.APPS, 24: K.KEEP, 28: K.APPS_RAM, 32: 0x24037000, 36: K.KEEP, 40: K.KEEP + 1024, 44: K.M_USER, ...over.words };
     for (const [o, n] of Object.entries(h)) b.set(GW.le32(n), +o);
-    b.set(new Uint8Array(8), 4); b.set([...(over.version || K.EPSILON)].map(c => c.charCodeAt(0)), 4); return b;
+    b.set(new Uint8Array(8), 4); b.set([...(over.version || K.EPSILON)].map(c => c.charCodeAt(0)), 4); if (!over.plain) b.set([...'GOLDWARE'].map(c => c.charCodeAt(0)), 64); return b;
   }
   /* dataLen : octets rangés après la taille annoncée, comme .data dans un vrai pack */
   static pack(size = 600004, seed = 2, name = 'Goldware Games', dataLen = 464) {
@@ -775,8 +888,8 @@ class FakeCalc {
   }
   put(addr, data) { this.mem.set(data, addr - 0x90000000); return this; }
   get(addr, len) { return this.mem.slice(addr - 0x90000000, addr - 0x90000000 + len); }
-  layout() { return this.running === 'A' ? '@Flash/0x90030000/61*064Kg,64*064Kg' : this.running === 'B officiel' ? '@Flash/0x90000000/08*004Kg,01*032Kg,63*064Kg/0x90430000/61*064Kg' : '@Flash/0x90430000/61*064Kg'; }
-  writable(o) { return this.running === 'A' ? o >= 0x30000 : o >= 0x430000; }
+  layout() { return this.running === 'A' ? '@Flash/0x90030000/61*064Kg,64*064Kg' : this.running === 'B officiel' ? '@Flash/0x90000000/08*004Kg,01*032Kg,63*064Kg/0x90430000/61*064Kg' : this.running === 'A tiers' ? '@Flash/0x90030000/61*064Kg' : '@Flash/0x90430000/61*064Kg'; }
+  writable(o) { return this.running === 'A' ? o >= 0x30000 : this.running === 'B officiel' ? o < 0x400000 || o >= 0x430000 : this.running === 'A tiers' ? o >= 0x30000 && o < 0x400000 : o >= 0x430000; }
 
   async open() { if (this.faults.busy) throw new DOMException('Access denied.', 'SecurityError'); this.opened = true; }
   async close() { this.opened = false; }
@@ -834,7 +947,7 @@ class FakeCalc {
     if (s.state === 7) { // comme le noyau officiel : il ne lance que ce qui est prévu pour sa version
       this.left = s.ptr; this.gone = true;
       const at = (o, n) => GW.u32(this.mem, s.ptr - 0x90000000 + o) === n, txt = o => String.fromCharCode(...this.mem.slice(o, o + 8)).replace(/\0.*$/s, '');
-      this.boot = !at(0, GW.K.M_USER) || !at(44, GW.K.M_USER) ? 'officiel' : txt(s.ptr - 0x90000000 + 4) === txt(12) ? 'goldware' : 'mise à jour demandée';
+      this.boot = !at(0, GW.K.M_USER) || !at(44, GW.K.M_USER) ? 'officiel' : txt(s.ptr - 0x90000000 + 4) === txt(this.running === 'B officiel' ? 0x40000c : 12) ? 'goldware' : 'mise à jour demandée';
     }
     else if (s.state === 4) {
       if (s.buf) { this._write(s.at - 0x90000000, s.buf); s.buf = null; }
@@ -1006,13 +1119,13 @@ const mo = n => (n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1
 const S = { step: 'reset', versions: [], sel: null, half: null, demo: null, session: null, dev: null, found: null, todo: null, err: null, saved: null, busy: false, back: false };
 
 /* ---------- Journal ---------- */
-const BUILD = '29/12/2026, 57789c09', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
+const BUILD = '30/12/2026, 3097ed8a', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
 const since = t => t ? ((performance.now() - t) / 1000).toFixed(1) + ' s' : '?';
 const named = v => !v ? 'aucune' : label(v) + (v.demo ? ' (démo)' : '');
 /* Recopie ce que la séance USB a appris, avant qu'elle soit fermée */
 function note(s = S.session) {
   if (!s || S.demo) return;
-  if (s.slot) F.calc = `logiciel en marche : emplacement ${s.slot}` + (s.kernels ? `, officiel ${s.kernels.A || 'illisible'} (A) et ${s.kernels.B || 'illisible'} (B), compatibilité : ${s.fit || 'inconnue'}` : '');
+  if (s.slot) F.calc = `logiciel en marche : emplacement ${s.slot}, place libre : ${s.by ? 'A' : 'B'}` + (s.kernels ? `, officiel ${s.kernels.A || 'illisible'} (A) et ${s.kernels.B || 'illisible'} (B), compatibilité : ${s.fit || 'inconnue'}` : '');
   if (s.found) F.dedans = foundName(s.found) + (s.found.hasUser || !s.found.hasPack ? '' : ', avec des jeux') + (s.found.stale ? ', prévu pour une autre version officielle' : '');
   if (s.wrote) F.ecriture = `${s.wrote.done} bloc(s) sur ${s.wrote.total}, ${s.wrote.retries} recommencé(s)${s.at ? ', arrêtée à : ' + s.at : ', finie'}`;
 }
@@ -1116,7 +1229,7 @@ const MSG = {
   'goldware-tourne': ['Goldware est en marche', 'Appuie d’abord sur RESET.'],
   'epsilon': ['Version officielle inconnue', 'Version lue : {d}. Goldware va de la 23.2 à la 26. Rien n’a été écrit.'],
   'epsilon-vieille': ['Mets-la à jour d’abord', 'Elle a la {d}, trop ancienne. Fais la mise à jour sur my.numworks.com, puis reviens.'],
-  'officiel-b': ['Pas possible sur celle-ci', 'Son logiciel officiel occupe la place de Goldware. Rien n’a été écrit.'],
+  'conversion': ['Fichier inattendu', 'Je ne sais pas l’adapter à cette calculatrice. Rien n’a été écrit.'],
   'zones': ['État inconnu', 'Débranche-la et recommence. Rien n’a été écrit.'],
   'pas-prete': ['Pas encore prête', 'Débranche-la, puis rebranche-la.', 'branche'],
   'perdue': ['Connexion coupée', 'Pas de dégât. On reprend où ça s’est arrêté.'],
@@ -1180,10 +1293,10 @@ async function connect() {
   await hold(true);
   try {
     await s.open();
-    const found = await s.scan(progress);
+    const found = await s.scan(progress, S.versions);
     log(`Contenu : ${found.hasUser ? found.userId?.id || 'Goldware non reconnu' : 'pas de Goldware (' + found.why + ')'}, ${found.hasPack ? 'jeux ' + (found.packId?.id || 'non reconnus') : 'pas de jeux'}`);
     // Une version reconnue, avec les jeux qui vont avec : on en garde une copie sans rien demander.
-    if (!S.demo && found.hasUser && found.userId && found.packId && found.userId.pack === found.packId.id && !S.versions.some(v => v.userId?.id === found.userId.id && v.packId?.id === found.packId.id)) { const sel = S.sel; await saveCopy(found); S.sel = sel || S.sel; }
+    if (!S.demo && !s.by && found.hasUser && found.userId && found.packId && found.userId.pack === found.packId.id && !S.versions.some(v => v.userId?.id === found.userId.id && v.packId?.id === found.packId.id)) { const sel = S.sel; await saveCopy(found); S.sel = sel || S.sel; }
     const v = selected(), todo = v ? await s.plan(v, progress) : null; log('Version choisie : ' + named(v)); log(s.dfu.statsText());
     await hold(false); go('pret', { found, todo });
   } catch (e) { await hold(false); await fail(e); }
@@ -1217,7 +1330,7 @@ if (navigator.usb) {
   navigator.usb.addEventListener('connect', e => {
     if (ours(e)) {
       const w = GW.whoRuns(e.device); log(`USB : calculatrice arrivée${S.leftAt ? `, ${since(S.leftAt)} après la demande de redémarrage` : ''} (étape ${S.step})`); GW.describe(e.device).forEach(t => log(t));
-      if (S.leftAt) { F.retour = `revenue après ${since(S.leftAt)}, ${w === 'B' ? 'Goldware en marche (emplacement B)' : w === '?' ? 'logiciel en marche inconnu' : 'logiciel officiel en marche (emplacement A)'}`; log('Au retour : ' + F.retour); Journal.save(); }
+      if (S.leftAt) { F.retour = `revenue après ${since(S.leftAt)}, ${w === 'B' || w === 'A tiers' ? `Goldware en marche (emplacement ${w[0]})` : w === '?' ? 'logiciel en marche inconnu' : `logiciel officiel en marche (emplacement ${w[0]})`}`; log('Au retour : ' + F.retour); Journal.save(); }
     }
     if (!S.demo && !S.busy && (S.step === 'reset' || S.step === 'branche') && e.device?.vendorId === GW.K.VID && e.device.productId === GW.K.PID) { log('Déjà autorisée : lecture sans clic'); connect(); } });
 }
@@ -1279,19 +1392,20 @@ function panel() {
   // pret : la page propose elle-même la bonne action
   const same = v && S.todo && !S.todo.length, known = f.hasUser && (S.demo || f.userId), t = v && trust(v), more = [];
   // Ce qui n'a jamais été essayé demande une confirmation
-  const ver = S.session?.epsilon, near = S.session?.fit === 'voisine';
-  const main = (id, text, why) => (S.session?.fit === 'proche' ? `<p class="note">Je l’adapte à sa version, la ${esc(ver)}.</p>` : '') + (why.length ? why.map(w => `<p class="bad">${esc(w)}</p>`).join('') + '<label class="check"><input type="checkbox" id="sure"><span>Je veux essayer</span></label>' : '') + `<button id="${id}" class="main" ${why.length ? 'disabled' : ''}>${text}</button>`;
-  const never = near ? [`Elle a la ${ver}. Goldware n’y a jamais été essayé. Si ça plante, RESET remet le logiciel officiel.`] : [];
+  const ver = S.session?.epsilon, near = S.session?.fit === 'voisine', other = !!S.session?.by;
+  const main = (id, text, why) => (S.session?.fit === 'proche' && !other ? `<p class="note">Je l’adapte à sa version, la ${esc(ver)}.</p>` : '') + (why.length ? why.map(w => `<p class="bad">${esc(w)}</p>`).join('') + '<label class="check"><input type="checkbox" id="sure"><span>Je veux essayer</span></label>' : '') + `<button id="${id}" class="main" ${why.length ? 'disabled' : ''}>${text}</button>`;
+  const never = near || other ? [`Elle a la ${ver}. ${other ? 'J’installe Goldware dans l’autre emplacement, sur l’ancienne copie officielle : jamais essayé.' : 'Goldware n’y a jamais été essayé.'} Si ça plante, RESET remet le logiciel officiel.`] : [];
+  const games = v?.pack && S.session?.noGames ? '<p class="note">Sans les jeux : je ne sais pas adapter ce fichier.</p>' : '';
   let out;
   if (same || (!v && known)) out = h1('Goldware est dedans') + lead(esc(same ? label(v) : foundName(f))) + main('relaunch', 'Relancer', f.stale ? never : []);
   else if (v) {
-    out = h1('Tout est prêt') + lead(esc(label(v))) + main('install', 'Installer', [...(t.sure ? [] : [t.text]), ...never]);
+    out = h1('Tout est prêt') + lead(esc(label(v))) + games + main('install', 'Installer', [...(t.sure ? [] : [t.text]), ...never]);
     if (known) more.push(btn('relaunch', 'Relancer celui qui est dedans'));
   } else {
     out = h1('Ajoute Goldware') + dropzone('add') + fileErr();
     if (f.hasUser) more.push(btn('relaunch', 'Lancer celui qui est dedans, non reconnu'));
   }
-  if (f.hasUser && !S.versions.some(x => GW.same(x.user, f.user) && (!f.hasPack || (x.pack && GW.same(x.pack.subarray(0, f.pack.length), f.pack.subarray(0, x.pack.length)))))) more.push(btn('copy', 'Garder une copie'));
+  if (f.hasUser && !other && !S.versions.some(x => GW.same(x.user, f.user) && (!f.hasPack || (x.pack && GW.same(x.pack.subarray(0, f.pack.length), f.pack.subarray(0, x.pack.length)))))) more.push(btn('copy', 'Garder une copie'));
   if (v && !S.demo) more.push(btn('change', 'Changer de version'));
   return out + saved() + (more.length ? `<details id="more"><summary>Autres choix</summary>${more.join('')}</details>` : '') + help();
 }
