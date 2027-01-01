@@ -5,7 +5,7 @@
 <title>Goldware Flasher</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; img-src data: blob: 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self'">
 <meta name="description" content="Installe Goldware sur une calculatrice NumWorks N0120, depuis Chrome, sur ordinateur ou sur Android.">
-<meta name="goldware" content="HB18.1 v14">
+<meta name="goldware" content="HB18.2 v14">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <link rel="manifest" href="manifest.webmanifest">
@@ -504,6 +504,7 @@ const GW = (() => {
   /* ---------- Versions connues (empreintes du journal de Goldware) ----------
    * Le journal ne garde que le début et la fin des SHA-256. a : début de l'empreinte de la même version compilée pour A. size = taille dans le .dfu (complétée à 8 octets). */
   const USERS = [
+    { id: 'HB18.2', h: ['b66f793d', '1d7e'], a: '64ce4dbf067c4b28', size: 1363752, pack: 'v14' },
     { id: 'HB18.1', h: ['a71011be', '7e7c'], a: '38a3a933714d459c', size: 1363752, pack: 'v14' },
     { id: 'HB18', h: ['81c56997', 'f2cb'], a: 'e5716dfeb5f9abdb', size: 1363624, pack: 'v14' },
     { id: 'HB17', h: ['190e5e47', '5a6a'], size: 1363592, pack: 'v14' },
@@ -1146,7 +1147,7 @@ const mo = n => (n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1
 const S = { step: 'reset', versions: [], sel: null, half: null, demo: null, session: null, dev: null, found: null, todo: null, err: null, saved: null, busy: false, back: false };
 
 /* ---------- Journal ---------- */
-const BUILD = '01/01/2027, 5dd183e6', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
+const BUILD = '01/01/2027, da58cc0a', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
 const since = t => t ? ((performance.now() - t) / 1000).toFixed(1) + ' s' : '?';
 const named = v => !v ? 'aucune' : label(v) + (v.demo ? ' (démo)' : '');
 /* Recopie ce que la séance USB a appris, avant qu'elle soit fermée */
@@ -1193,7 +1194,7 @@ const label = v => v.name || (!v.pack ? (v.userId ? 'Goldware ' + v.userId.id : 
 /* sure : installable d'un clic. Sinon, on demande une confirmation. */
 function trust(v) {
   if (v.demo) return { sure: true, text: 'Version inventée pour la démo.' };
-  if (v.userId && v.packId && v.userId.pack === v.packId.id) return { sure: true, text: v.userId.id === 'HB18.1' ? 'HB18 corrigée pour le débranchement, pas encore essayée sur une vraie N0120.' : 'Déjà testée sur une N0120.' };
+  if (v.userId && v.packId && v.userId.pack === v.packId.id) return { sure: true, text: v.userId.id === 'HB18.2' ? 'HB18 corrigée pour le débranchement et le rallumage, pas encore essayée sur une vraie N0120.' : 'Déjà testée sur une N0120.' };
   if (v.userId && !v.pack) return { sure: true, text: 'Sans les jeux : ceux de la calculatrice ne changent pas.' };
   if (v.userId && v.packId) return { sure: false, text: `Ces deux fichiers n’ont jamais été testés ensemble : ${v.userId.id} va avec les Jeux ${v.userId.pack}.` };
   if (v.userId) return { sure: false, text: 'Je reconnais Goldware, mais pas ce fichier de jeux.' };
@@ -1224,7 +1225,7 @@ async function addFiles(groups) {
     log(`Ajoutée : ${label(v)} (${Object.entries(v.sha).map(([k, h]) => `${k} ${v[k].length} octets ${h.slice(0, 8)}…${h.slice(-4)}`).join(', ')})`);
   } catch (er) { S.fileErr = explain(er); Journal.used(); log(`Fichier refusé : ${S.fileErr.code} ${S.fileErr.detail}`); if (!(er instanceof GW.GwError)) log(Journal.err(er)); }
   if (!added.length && !S.half && !S.fileErr) S.fileErr = explain(new GW.GwError('inconnu', 'dossier sans fichier .dfu ni .bin'));
-  if (added.length) S.sel = (added.find(v => v.userId?.id === 'HB18.1') || added[0]).id;
+  if (added.length) S.sel = (added.find(v => v.userId?.id === 'HB18.2') || added[0]).id;
   await replan(); render();
 }
 async function drop(id) {
@@ -1578,7 +1579,7 @@ $('versions').addEventListener('click', async e => {
 render(); $('build').textContent = 'Page du ' + BUILD + '.'; Journal.env(BUILD).catch(e => log('Détails indisponibles : ' + Journal.err(e)));
 { const b = blocked(); if (b) log(`Navigateur refusé : ${b[0]}. ${b[1]}`); }
 if (framed && blocked()) startDemo();
-else db.all().then(all => { S.ready = true; if (S.demo || !all.length) { if (!S.demo && GIFT) render(); return; } S.versions = all.sort((a, b) => (b.userId?.id === 'HB18.1') - (a.userId?.id === 'HB18.1') || b.id.localeCompare(a.id)); S.sel ||= S.versions[0].id; log('Versions gardées ici : ' + S.versions.map(v => `${label(v)} (${v.source}, ${v.added})`).join(' ; ')); if (S.step === 'reset' || S.step === 'branche') render(); }).catch(e => { S.ready = true; log('Stockage indisponible : ' + e); }).then(() => { deliver(); if (location.hash === '#debug') openDebug(); });
+else db.all().then(all => { S.ready = true; if (S.demo || !all.length) { if (!S.demo && GIFT) render(); return; } S.versions = all.sort((a, b) => (b.userId?.id === 'HB18.2') - (a.userId?.id === 'HB18.2') || b.id.localeCompare(a.id)); S.sel ||= S.versions[0].id; log('Versions gardées ici : ' + S.versions.map(v => `${label(v)} (${v.source}, ${v.added})`).join(' ; ')); if (S.step === 'reset' || S.step === 'branche') render(); }).catch(e => { S.ready = true; log('Stockage indisponible : ' + e); }).then(() => { deliver(); if (location.hash === '#debug') openDebug(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !framed) navigator.serviceWorker.register('sw.js').catch(e => log('Copie hors connexion impossible : ' + Journal.err(e).split('\n')[0]));
 }
 </script>

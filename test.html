@@ -475,6 +475,7 @@ const GW = (() => {
   /* ---------- Versions connues (empreintes du journal de Goldware) ----------
    * Le journal ne garde que le début et la fin des SHA-256. a : début de l'empreinte de la même version compilée pour A. size = taille dans le .dfu (complétée à 8 octets). */
   const USERS = [
+    { id: 'HB18.2', h: ['b66f793d', '1d7e'], a: '64ce4dbf067c4b28', size: 1363752, pack: 'v14' },
     { id: 'HB18.1', h: ['a71011be', '7e7c'], a: '38a3a933714d459c', size: 1363752, pack: 'v14' },
     { id: 'HB18', h: ['81c56997', 'f2cb'], a: 'e5716dfeb5f9abdb', size: 1363624, pack: 'v14' },
     { id: 'HB17', h: ['190e5e47', '5a6a'], size: 1363592, pack: 'v14' },
@@ -1115,7 +1116,7 @@ const SCREENS = {"gold": "data:image/webp;base64,UklGRt4bAABXRUJQVlA4TNEbAAAvP8E
  * après un plantage. Ici, on relit ces notes à chaque branchement, et on relance la calculatrice tant qu'il reste des tests.
  * Mêmes règles que la page normale : on n'écrit que dans l'emplacement qui ne tourne pas. */
 {
-const $ = id => document.getElementById(id), BUILD = '01/01/2027, 5dd183e6', log = Journal.log, LOG = GW.K.KEEP - GW.K.SECT, wait = ms => new Promise(r => setTimeout(r, ms));
+const $ = id => document.getElementById(id), BUILD = '01/01/2027, da58cc0a', log = Journal.log, LOG = GW.K.KEEP - GW.K.SECT, wait = ms => new Promise(r => setTimeout(r, ms));
 const b64 = d => { let s = ''; for (let i = 0; i < d.length; i += 8192) s += String.fromCharCode(...d.subarray(i, i + 8192)); return btoa(s); };
 const zip = async (d, S = CompressionStream) => new Uint8Array(await new Response(new Blob([d]).stream().pipeThrough(new S('gzip'))).arrayBuffer());
 /* Données brutes à la fin du journal : d'abord les notes, puis le noyau, bien plus long, au cas où le message serait coupé */
