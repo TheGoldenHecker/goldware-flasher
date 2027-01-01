@@ -114,7 +114,7 @@ pre{background:#0b0906;border:1px solid var(--line);border-radius:8px;padding:10
   <details><summary>Où sont les fichiers de Goldware ?</summary>
     <p>Soit un seul fichier <code>.dfu</code> avec Goldware et les jeux, soit les deux du PC (<code>Goldware\flasher\versions</code>) : <code>.B.dfu</code> et <code>.slotB.bin</code>. Un dossier entier va aussi. Si Goldware est encore dans la calculatrice, tu n’en as pas besoin.</p></details>
   <details><summary>Éviter les plantages</summary>
-    <p>Au rallumage, appuie brièvement sur ON, puis ne touche à rien tant que le texte « UNOFFICIAL SOFTWARE » n’est pas affiché. Ensuite, OK. Dans Minecraft, sors avec Home avant d’éteindre. Si elle revient au logiciel officiel, réinstalle Goldware ici.</p></details>
+    <p>Au rallumage, appuie brièvement sur ON, puis ne touche à rien tant que le texte « UNOFFICIAL SOFTWARE » n’est pas affiché. Ensuite, OK. Dans Minecraft, sors avec Home avant d’éteindre. Quitte Python avec Home aussi, et appuie sur Home de temps en temps. Si elle revient au logiciel officiel, réinstalle Goldware ici.</p></details>
   <details><summary>Est-ce risqué ?</summary>
     <p>La calculatrice a deux emplacements. La page n’écrit que dans celui qui ne tourne pas : le logiciel officiel en marche n’est jamais modifié, et RESET y revient toujours. Tout est relu après écriture, et rien n’est envoyé sur Internet.</p></details>
   <p id="demoline"><button id="demo">Essayer la démo</button></p>
@@ -1142,7 +1142,7 @@ const mo = n => (n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1
 const S = { step: 'reset', versions: [], sel: null, half: null, demo: null, session: null, dev: null, found: null, todo: null, err: null, saved: null, busy: false, back: false };
 
 /* ---------- Journal ---------- */
-const BUILD = '01/01/2027, 9f0d25ff', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
+const BUILD = '01/01/2027, f7a8a39b', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
 const since = t => t ? ((performance.now() - t) / 1000).toFixed(1) + ' s' : '?';
 const named = v => !v ? 'aucune' : label(v) + (v.demo ? ' (démo)' : '');
 /* Recopie ce que la séance USB a appris, avant qu'elle soit fermée */
