@@ -499,7 +499,7 @@ const GW = (() => {
   /* ---------- Versions connues (empreintes du journal de Goldware) ----------
    * Le journal ne garde que le début et la fin des SHA-256. a : début de l'empreinte de la même version compilée pour A. size = taille dans le .dfu (complétée à 8 octets). */
   const USERS = [
-    { id: 'HB18', h: ['81c56997', 'f2cb'], size: 1363624, pack: 'v14' },
+    { id: 'HB18', h: ['81c56997', 'f2cb'], a: 'e5716dfeb5f9abdb', size: 1363624, pack: 'v14' },
     { id: 'HB17', h: ['190e5e47', '5a6a'], size: 1363592, pack: 'v14' },
     { id: 'HB7', h: ['3028a72c', '7f8b'], a: '2f6dd356f1dc47a1', size: 1362816, pack: 'v11' },
     { id: 'HB5', h: ['42e43003', 'd824'], a: '3abc50223be6787d', pack: 'v10' },
@@ -1140,7 +1140,7 @@ const mo = n => (n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1
 const S = { step: 'reset', versions: [], sel: null, half: null, demo: null, session: null, dev: null, found: null, todo: null, err: null, saved: null, busy: false, back: false };
 
 /* ---------- Journal ---------- */
-const BUILD = '01/01/2027, 8e0a7fc5', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
+const BUILD = '01/01/2027, 43e29b7c', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
 const since = t => t ? ((performance.now() - t) / 1000).toFixed(1) + ' s' : '?';
 const named = v => !v ? 'aucune' : label(v) + (v.demo ? ' (démo)' : '');
 /* Recopie ce que la séance USB a appris, avant qu'elle soit fermée */
