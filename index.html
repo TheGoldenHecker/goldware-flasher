@@ -136,7 +136,7 @@ pre{background:#0b0906;border:1px solid var(--line);border-radius:8px;padding:10
  * n'est envoyé. Ni numéro de série, ni dossier de l'ordinateur. Chargé en premier, pour voir aussi les erreurs des autres scripts. */
 const Journal = (() => {
   const MAX = 3000, HEAD = 200, PRE = 'goldware-journal:', LIMIT = 60000, start = new Date(), id = PRE + start.getTime() + Math.random().toString(36).slice(2, 5);
-  const lines = [], old = []; let lost = 0, used = false, timer = 0, store = null;
+  const lines = [], old = [], extra = new Map(); let lost = 0, used = false, timer = 0, store = null;
   try { store = localStorage; } catch { /* aperçu : pas de stockage */ }
   const pad = (n, k = 2) => String(n).padStart(k, '0');
   const clock = d => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
@@ -145,7 +145,7 @@ const Journal = (() => {
   const clean = s => String(s).replace(/file:\/\/[^\s)'"]*\//g, 'fichier:').slice(0, 6000);
   const err = e => e && e.stack ? (e.stack.includes(e.message) ? '' : `${e.name} : ${e.message}\n`) + e.stack.split('\n').slice(0, 8).join('\n') : e && e.name ? `${e.name} : ${e.message}` : String(e);
 
-  const api = { summary: () => [], lines, log, err, used() { used = true; }, save, text, copy, file, stamp, visits: () => old };
+  const api = { summary: () => [], lines, log, err, used() { used = true; }, save, text, copy, file, stamp, visits: () => old, annexe(t, l) { if (l) extra.set(t, l); else extra.delete(t); } }; // annexe : données brutes, mises à la fin du texte copié
   function log(t) {
     lines.push(clock(new Date()) + '  ' + clean(t));
     if (lines.length > MAX) { lines.splice(HEAD, 1); lost++; }
@@ -176,7 +176,8 @@ const Journal = (() => {
       log('Au moment de la copie, appareils autorisés et branchés : ' + (Array.isArray(list) ? list.length + list.map(d => ` ; ${d.productName || '?'}, ${d.opened ? 'ouvert' : 'fermé'}${typeof GW === 'undefined' ? '' : ', emplacement ' + GW.whoRuns(d)}`).join('') : list));
     }
     let out = `JOURNAL GOLDWARE FLASHER\nCopié le : ${day(new Date())} (${Intl.DateTimeFormat().resolvedOptions().timeZone || '?'})\n` + block(snap());
-    for (const v of old.slice(0, 3)) { const more = `\n\n===== VISITE PRÉCÉDENTE, ${day(new Date(v.at))} =====\n` + block(v); if (out.length + more.length > LIMIT) { out += `\n\n(visite du ${day(new Date(v.at))} non copiée : trop longue)`; continue; } out += more; }
+    for (const [t, l] of extra) out += `\n\n===== ${t} =====\n` + l.join('\n');
+    if (!extra.size) for (const v of old.slice(0, 3)) { const more = `\n\n===== VISITE PRÉCÉDENTE, ${day(new Date(v.at))} =====\n` + block(v); if (out.length + more.length > LIMIT) { out += `\n\n(visite du ${day(new Date(v.at))} non copiée : trop longue)`; continue; } out += more; }
     return out + '\n\nFIN DU JOURNAL\n';
   }
   async function copy(v) {
@@ -1144,7 +1145,7 @@ const mo = n => (n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1
 const S = { step: 'reset', versions: [], sel: null, half: null, demo: null, session: null, dev: null, found: null, todo: null, err: null, saved: null, busy: false, back: false };
 
 /* ---------- Journal ---------- */
-const BUILD = '01/01/2027, 71a67d59', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
+const BUILD = '01/01/2027, 7ab8e889', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
 const since = t => t ? ((performance.now() - t) / 1000).toFixed(1) + ' s' : '?';
 const named = v => !v ? 'aucune' : label(v) + (v.demo ? ' (démo)' : '');
 /* Recopie ce que la séance USB a appris, avant qu'elle soit fermée */
