@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <title>Goldware Flasher</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; img-src data: blob: 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; img-src data: blob: 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self'">
 <meta name="description" content="Installe Goldware sur une calculatrice NumWorks N0120, depuis Chrome, sur ordinateur ou sur Android.">
+<meta name="goldware" content="HB18 v14">
+<meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -111,14 +113,14 @@ pre{background:#0b0906;border:1px solid var(--line);border-radius:8px;padding:10
     <p>De la 23.2 à la 26 : la page adapte Goldware à la version de la calculatrice. Seule la 24.5.0 a été essayée en vrai. Après une mise à jour officielle, reviens ici pour remettre Goldware.</p></details>
   <details><summary>Et sur mon téléphone ?</summary>
     <p><b>Android : oui</b>, avec Chrome et un câble USB-C, quand la page est ouverte depuis une adresse en https. <b>iPhone et iPad : non</b>, Apple bloque l’USB dans tous les navigateurs.</p></details>
-  <details><summary>Où sont les fichiers de Goldware ?</summary>
+  <details id="fichiers"><summary>Où sont les fichiers de Goldware ?</summary>
     <p>Soit un seul fichier <code>.dfu</code> avec Goldware et les jeux, soit les deux du PC (<code>Goldware\flasher\versions</code>) : <code>.B.dfu</code> et <code>.slotB.bin</code>. Un dossier entier va aussi. Si Goldware est encore dans la calculatrice, tu n’en as pas besoin.</p></details>
   <details><summary>Éviter les plantages</summary>
     <p>Au rallumage, appuie brièvement sur ON, puis ne touche à rien tant que le texte « UNOFFICIAL SOFTWARE » n’est pas affiché. Ensuite, OK. Dans Minecraft, sors avec Home avant d’éteindre. Quitte Python avec Home aussi, et appuie sur Home de temps en temps. Si elle revient au logiciel officiel, réinstalle Goldware ici.</p></details>
   <details><summary>Est-ce risqué ?</summary>
     <p>La calculatrice a deux emplacements. La page n’écrit que dans celui qui ne tourne pas : le logiciel officiel en marche n’est jamais modifié, et RESET y revient toujours. Tout est relu après écriture, et rien n’est envoyé sur Internet.</p></details>
   <p id="demoline"><button id="demo">Essayer la démo</button></p>
-  <p class="note">Outil personnel pour la N0120, sans lien avec NumWorks. Aucun logiciel n’est fourni avec cette page. <span id="build"></span></p>
+  <p class="note">Outil personnel pour la N0120, sans lien avec NumWorks. <span id="fourni">Aucun logiciel n’est fourni avec cette page.</span> <span id="build"></span></p>
 </dialog>
 <dialog id="ddebug" aria-labelledby="td"><form method="dialog"><h2 id="td">Debug</h2><button class="x" aria-label="Fermer">×</button></form><div id="debug"></div>
   <details id="djournal"><summary>Lire le journal</summary>
@@ -1142,7 +1144,7 @@ const mo = n => (n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1
 const S = { step: 'reset', versions: [], sel: null, half: null, demo: null, session: null, dev: null, found: null, todo: null, err: null, saved: null, busy: false, back: false };
 
 /* ---------- Journal ---------- */
-const BUILD = '01/01/2027, f7a8a39b', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
+const BUILD = '01/01/2027, 71a67d59', log = Journal.log, F = { essais: 0 }; // F : ce qu'on sait, gardé pour le résumé en tête du journal
 const since = t => t ? ((performance.now() - t) / 1000).toFixed(1) + ' s' : '?';
 const named = v => !v ? 'aucune' : label(v) + (v.demo ? ' (démo)' : '');
 /* Recopie ce que la séance USB a appris, avant qu'elle soit fermée */
@@ -1245,6 +1247,37 @@ addEventListener('drop', async e => {
   else if (loose.length) addFiles([{ files: loose }]);
 });
 
+/* ---------- Goldware livré avec la page ---------- */
+/* Rien à choisir ni à déposer : l'adresse donnée (…/#g=clé) contient la clé du fichier chiffré goldware.bin, posé à côté de la page (livrer.py).
+   Ce qui suit # n'est jamais envoyé au serveur, et le journal ne le note pas. Sans la clé, goldware.bin est illisible. */
+const GIFT = document.querySelector('meta[name="goldware"]')?.content.split(' '), key = () => /^#g=([\w-]{43})$/.exec(location.hash)?.[1];
+const b64 = t => Uint8Array.from(atob(t.trim().replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const isGift = v => v.userId?.id === GIFT[0] && v.packId?.id === GIFT[1];
+async function unwrap(k) {
+  const r = await fetch('goldware.bin', { signal: AbortSignal.timeout?.(120000) }); if (!r.ok) throw new Error('goldware.bin : réponse ' + r.status);
+  const b = new Uint8Array(await r.arrayBuffer()); log(`goldware.bin reçu : ${b.length} octets`);
+  const clear = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, await crypto.subtle.importKey('raw', b64(k), 'AES-GCM', false, ['decrypt']), b.subarray(12));
+  return new Uint8Array(await new Response(new Blob([clear]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+}
+async function deliver() {
+  const k = key(); if (!GIFT || S.gift === 'attend' || !k || blocked()) return;
+  const home = () => S.demo ? S.real : S, had = home().versions.find(isGift), t = performance.now(), show = async () => { if (S.demo) return; await replan(); render(); return auto(); };
+  if (had) { home().sel = had.id; S.gift = 'ok'; log('Goldware déjà gardé ici : ' + label(had)); return show(); }
+  S.gift = 'attend'; log('Goldware vient avec le lien : je le prépare'); await show();
+  try {
+    const v = await makeVersion(GW.sortFiles([{ name: 'goldware.dfu', bytes: await unwrap(k) }]), 'page'); if (!isGift(v)) throw new Error('contenu inattendu : ' + label(v));
+    if (S.demo) { S.real.versions.unshift(v); S.real.sel = v.id; db.put(v).catch(() => {}); } else await keep(v);
+    S.gift = 'ok'; log(`Prêt en ${since(t)} : ${label(v)} (${Object.entries(v.sha).map(([n, h]) => `${n} ${v[n].length} octets ${h.slice(0, 8)}…${h.slice(-4)}`).join(', ')})`);
+  } catch (e) { S.gift = 'echec'; Journal.used(); log('Goldware n’est pas arrivé : ' + Journal.err(e)); }
+  await show();
+}
+/* Le clic sur « Installer Goldware » vaut pour la suite : si tout est sûr, l'installation part sans autre question. Jamais après un simple branchement. */
+async function auto() {
+  if (!S.auto || S.step !== 'pret' || S.demo) return; const v = selected(); if (!v || !S.todo) return;
+  const go = isGift(v) && S.todo.length && !risky() && !S.session.noGames; S.auto = false; if (go) { log('Tout est sûr : installation sans autre question'); return install(); }
+}
+const risky = () => S.session?.fit === 'voisine' || !!S.session?.by, first = () => GIFT && !S.demo ? 'branche' : 'reset';
+
 /* ---------- Messages ---------- */
 /* titre, une phrase, étape où l'on reprend. Le détail va dans le journal. */
 const MSG = {
@@ -1304,8 +1337,8 @@ async function fail(e) {
 async function replan() { if (S.step !== 'pret' || !S.session) return; const v = selected(); try { S.todo = v ? await S.session.plan(v) : null; } catch (e) { await fail(e); } }
 function restart(step = 'reset', back = false) { S.session?.close(); go(step, { ...clear, back }); }
 
-async function connect() {
-  let dev; if (!S.demo) { Journal.used(); F.essais++; F.retour = F.ecriture = ''; } S.vu = S.mots = ''; S.leftAt = 0;
+async function connect(e) {
+  let dev; S.auto = !!(GIFT && e && !S.demo); if (!S.demo) { Journal.used(); F.essais++; F.retour = F.ecriture = ''; } S.vu = S.mots = ''; S.leftAt = 0;
   log(`--- Essai de connexion${S.demo ? ' (démo)' : ' n° ' + F.essais} ---`);
   try {
     if (S.demo) { dev = S.demo; go('choix'); await wait(3300); if (S.step !== 'choix' || S.demo !== dev) return; }
@@ -1325,7 +1358,7 @@ async function connect() {
     // Une version reconnue, avec les jeux qui vont avec : on en garde une copie sans rien demander.
     if (!S.demo && !s.by && found.hasUser && found.userId && found.packId && found.userId.pack === found.packId.id && !S.versions.some(v => v.userId?.id === found.userId.id && v.packId?.id === found.packId.id)) { const sel = S.sel; await saveCopy(found); S.sel = sel || S.sel; }
     const v = selected(), todo = v ? await s.plan(v, progress) : null; log('Version choisie : ' + named(v)); log(s.dfu.statsText());
-    await hold(false); go('pret', { found, todo });
+    await hold(false); go('pret', { found, todo }); if (selected() !== v) { await replan(); render(); } await auto();
   } catch (e) { await hold(false); await fail(e); }
 }
 async function install() {
@@ -1415,7 +1448,8 @@ function debug() {
 $('ddebug').addEventListener('click', e => { const { dl } = e.target.dataset; if (dl) download(kept().find(v => v.id === dl)); });
 /* Adresse directe à donner : …/#debug */
 $('ddebug').addEventListener('close', () => { if (location.hash === '#debug') try { history.replaceState(null, '', location.pathname + location.search); } catch { /* aperçu */ } });
-addEventListener('hashchange', () => { if (location.hash === '#debug') openDebug(); });
+addEventListener('hashchange', () => { if (location.hash === '#debug') openDebug(); else if (key()) deliver(); });
+if (GIFT) { S.step = first(); $('fichiers').remove(); $('fourni').textContent = 'Goldware vient avec le lien qu’on t’a donné : garde-le pour toi.'; }
 
 /* ---------- Démo ---------- */
 async function startDemo() {
@@ -1426,7 +1460,7 @@ async function startDemo() {
   S.session?.close(); S.real = real; S.versions = [v]; go('reset', { ...clear, demo: c, sel: v.id, back: false, fileErr: null, half: null });
 }
 $('demo').onclick = startDemo;
-$('demoquit').onclick = () => { if (S.busy) return; S.session?.close(); S.versions = S.real.versions; go('reset', { ...clear, demo: null, sel: S.real.sel, back: false }); };
+$('demoquit').onclick = () => { if (S.busy) return; S.session?.close(); S.versions = S.real.versions; S.demo = null; go(first(), { ...clear, sel: S.real.sel, back: false }); deliver(); };
 
 /* ---------- Ce navigateur sait-il parler USB ? ---------- */
 function blocked() {
@@ -1452,17 +1486,21 @@ const foundName = f => !f.hasUser ? 'Pas de Goldware' : S.demo ? 'Ancienne versi
 const dropzone = id => S.half ? btn(id, 'Jeux reçus. Et Goldware ?<small>Le fichier .B.dfu</small>', 'drop')
   : btn(id, touch ? 'Choisir le fichier<small>.dfu, avec les jeux s’ils sont à part</small>' : 'Glisse le fichier ici<small>ou clique pour choisir</small>', 'drop');
 const fileErr = () => S.fileErr ? `<p class="bad"><b>${S.fileErr.title}.</b> ${S.fileErr.text} ${esc(S.fileErr.detail)}</p>` : '';
+const late = () => S.gift === 'echec' ? btn('retry', 'Goldware n’est pas arrivé. Réessayer', 'link') : S.gift === 'attend' ? 'Goldware arrive…' : '';
 function chip() {
-  const v = selected(); return S.demo ? '' : `<p class="chip">${btn('change', v ? esc(label(v)) : 'Ajouter une version', 'link')}</p>`;
+  const v = selected(); if (GIFT && !S.demo) return `<p class="chip">${late() || (v ? esc(label(v)) : '')}</p>`;
+  return S.demo ? '' : `<p class="chip">${btn('change', v ? esc(label(v)) : 'Ajouter une version', 'link')}</p>`;
 }
 const meter = t => h1(t) + '<p class="pct" id="pct">0 %</p><p id="what" class="note"></p>';
 function panel() {
   const no = !S.demo && blocked();
-  if (no) return h1(no[0]) + lead(no[1]) + btn('demo2', 'Voir la démo', 'main') + help();
+  if (no) return h1(no[0]) + lead(no[1]) + (GIFT && !navigator.usb && isSecureContext && location.protocol !== 'file:' && !/iPhone|iPad/.test(no[0]) ? btn('copya', 'Copier l’adresse', 'main') + btn('demo2', 'Voir la démo', 'second') : btn('demo2', 'Voir la démo', 'main')) + help();
   const v = selected(), f = S.found;
+  // Adresse ouverte sans sa clé, et rien de gardé ici : on le dit tout de suite, pas après le branchement
+  if (GIFT && !S.demo && !v && !S.gift && !S.sans && (S.step === 'reset' || S.step === 'branche') && S.ready) return h1('Il manque la fin du lien') + lead('Ouvre le lien entier, celui qu’on t’a envoyé.') + btn('sans', 'Goldware est déjà dans ma calculatrice', 'second') + help();
   switch (S.step) {
     case 'reset': return h1('Appuie sur RESET') + btn('next', 'C’est fait', 'main') + chip() + help();
-    case 'branche': return h1('Branche-la') + btn('connect', 'Connecter', 'main') + chip() + help();
+    case 'branche': return h1('Branche-la') + (GIFT && !S.demo ? lead('Des scripts Python dessus ? Sauvegarde‑les avant.') + btn('connect', 'Installer Goldware', 'main') : btn('connect', 'Connecter', 'main')) + chip() + help();
     case 'choix': return h1('Choisis-la') + (S.demo ? '' : '<p class="note">Liste vide ? Annule.</p>') + help();
     case 'lecture': return meter('Je regarde') + help();
     case 'ecriture': return meter('Laisse-la branchée') + help();
@@ -1475,16 +1513,17 @@ function panel() {
   const same = v && S.todo && !S.todo.length, known = f.hasUser && (S.demo || f.userId), t = v && trust(v), more = [];
   // Ce qui n'a jamais été essayé demande une confirmation
   const ver = S.session?.epsilon, near = S.session?.fit === 'voisine', other = !!S.session?.by;
-  const main = (id, text, why) => (S.session?.fit === 'proche' && !other ? `<p class="note">Je l’adapte à sa version, la ${esc(ver)}.</p>` : '') + (why.length ? why.map(w => `<p class="bad">${esc(w)}</p>`).join('') + '<label class="check"><input type="checkbox" id="sure"><span>Je veux essayer</span></label>' : '') + `<button id="${id}" class="main" ${why.length ? 'disabled' : ''}>${text}</button>`;
-  const never = near || other ? [`Elle a la ${ver}. ${other ? 'J’installe Goldware dans l’autre emplacement, sur l’ancienne copie officielle : jamais essayé.' : 'Goldware n’y a jamais été essayé.'} Si ça plante, RESET remet le logiciel officiel.`] : [];
+  const main = (id, text, why) => (S.session?.fit === 'proche' && !other ? `<p class="note">Je l’adapte à sa version, la ${esc(ver)}.</p>` : '') + (why.length ? why.map(w => `<p class="bad">${esc(w)}</p>`).join('') + (GIFT && !S.demo ? '' : '<label class="check"><input type="checkbox" id="sure"><span>Je veux essayer</span></label>') : '') + `<button id="${id}" class="main" ${why.length && (!GIFT || S.demo) ? 'disabled' : ''}>${text}</button>`;
+  const quick = GIFT && !S.demo, never = !(near || other) ? [] : quick ? [`Jamais essayé avec la ${ver}${other ? ', dans cet emplacement' : ''}. Si ça plante, RESET remet le logiciel officiel.`] : [`Elle a la ${ver}. ${other ? 'J’installe Goldware dans l’autre emplacement, sur l’ancienne copie officielle : jamais essayé.' : 'Goldware n’y a jamais été essayé.'} Si ça plante, RESET remet le logiciel officiel.`];
   const games = v?.pack && S.session?.noGames ? '<p class="note">Sans les jeux : je ne sais pas adapter ce fichier.</p>' : '';
   let out;
   if (same || (!v && known)) out = h1('Goldware est dedans') + lead(esc(same ? label(v) : foundName(f))) + main('relaunch', 'Relancer', f.stale ? never : []);
   else if (v) {
-    out = h1('Tout est prêt') + lead(esc(label(v))) + games + main('install', 'Installer', [...(t.sure ? [] : [t.text]), ...never]);
+    out = h1('Tout est prêt') + (quick && never.length ? '' : lead(esc(label(v)))) + games + main('install', 'Installer', [...(t.sure ? [] : [t.text]), ...never]);
     if (known) more.push(btn('relaunch', 'Relancer celui qui est dedans'));
   } else {
-    out = h1('Ajoute Goldware') + dropzone('add') + fileErr();
+    out = !GIFT || S.demo ? h1('Ajoute Goldware') + dropzone('add') + fileErr() : S.gift === 'attend' ? h1('Goldware arrive') + lead('Encore quelques secondes.')
+      : S.gift ? h1('Goldware n’est pas arrivé') + lead('Vérifie ta connexion Internet.') + btn('retry', 'Réessayer', 'main') : h1('Il manque la fin du lien') + lead('Ouvre le lien entier, celui qu’on t’a envoyé.');
     if (f.hasUser) more.push(btn('relaunch', 'Lancer celui qui est dedans, non reconnu'));
   }
   if (f.hasUser && !other && !S.versions.some(x => GW.same(x.user, f.user) && (!f.hasPack || (x.pack && GW.same(x.pack.subarray(0, f.pack.length), f.pack.subarray(0, x.pack.length)))))) more.push(btn('copy', 'Garder une copie'));
@@ -1498,22 +1537,23 @@ function saved() {
 }
 function versions() {
   const list = S.versions.map(v => { const t = trust(v), size = GW.versionParts(v).reduce((n, p) => n + (p.kind === 'keep' ? 0 : p.data.length), 0);
-    return `<div class="v ${v.id === S.sel ? 'on' : ''}"><label><input type="radio" name="v" value="${esc(v.id)}" ${v.id === S.sel ? 'checked' : ''} ${S.busy ? 'disabled' : ''}><span><b>${esc(label(v))}</b><small class="${t.sure ? '' : 'bad'}">${esc(t.text)}</small><small>${mo(size)}, ${v.source === 'calculatrice' ? 'copiée de la calculatrice' : v.source === 'démo' ? 'simulée' : 'ajoutée'} le ${esc(v.added)}${v.volatile ? '. Gardée seulement jusqu’à la fermeture de la page' : ''}</small></span></label>
+    return `<div class="v ${v.id === S.sel ? 'on' : ''}"><label><input type="radio" name="v" value="${esc(v.id)}" ${v.id === S.sel ? 'checked' : ''} ${S.busy ? 'disabled' : ''}><span><b>${esc(label(v))}</b><small class="${t.sure ? '' : 'bad'}">${esc(t.text)}</small><small>${mo(size)}, ${v.source === 'calculatrice' ? 'copiée de la calculatrice' : v.source === 'démo' ? 'simulée' : v.source === 'page' ? 'arrivée avec la page' : 'ajoutée'} le ${esc(v.added)}${v.volatile ? '. Gardée seulement jusqu’à la fermeture de la page' : ''}</small></span></label>
     ${v.demo ? '' : `<div class="row"><button class="link" data-dl="${esc(v.id)}">Télécharger</button><button class="link" data-del="${esc(v.id)}" ${S.busy ? 'disabled' : ''}>Supprimer</button></div>`}</div>`; }).join('');
-  return `${list}${S.demo ? '' : dropzone('add2') + fileErr()}`;
+  return `${list}${S.demo || GIFT ? '' : dropzone('add2') + fileErr()}`;
 }
-const STEPS = ['RESET', 'Connexion', 'Installation', 'OK'], RANK = { reset: 0, branche: 1, choix: 1, lecture: 1, pret: 2, ecriture: 2, fini: 3, rate: 3, bravo: 4 };
+const ALL = ['RESET', 'Connexion', 'Installation', 'OK'], RANK = { reset: 0, branche: 1, choix: 1, lecture: 1, pret: 2, ecriture: 2, fini: 3, rate: 3, bravo: 4 };
 function render() {
   const open = $('more')?.open;
   document.body.dataset.step = S.demo ? '' : S.step; $('demobar').hidden = !S.demo; $('demobar').className = framed ? 'fixe' : ''; $('demoquit').hidden = framed; $('demoline').hidden = !!S.demo || S.busy;
-  const at = RANK[S.step === 'erreur' ? S.at : S.step]; $('steps').hidden = !S.demo && !!blocked();
+  const short = GIFT && !S.demo ? 1 : 0, STEPS = ALL.slice(short), at = Math.max(0, RANK[S.step === 'erreur' ? S.at : S.step] - short); // avec le lien, RESET ne sert que si Goldware tourne $('steps').hidden = !S.demo && !!blocked();
   $('steps').innerHTML = STEPS.map((t, i) => `<li class="${i < at ? 'done' : i === at ? 'now' : ''}" aria-label="${t}" ${i === at ? 'aria-current="step"' : ''}></li>`).join('');
   $('panel').innerHTML = panel(); $('versions').innerHTML = versions(); scene.go(S.step === 'rate' ? 'erreur' : S.step, { under: !S.demo && !narrow.matches });
   if (open && $('more')) $('more').open = true;
   if ($('ddebug').open) showDebug();
   const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; }, pick = () => $('file').click(), dv = () => $('dversions').showModal();
   on('next', () => go('branche', { back: false })); on('connect', connect); on('install', install); on('relaunch', relaunch);
-  on('yes', () => { log('Réponse : ça a démarré'); go('bravo'); }); on('no', () => { log('Réponse : ça n’a pas marché'); S.demo ? restart('branche', true) : go('rate'); }); on('again', () => restart(S.step === 'rate' ? 'branche' : S.err?.to, S.step === 'rate')); on('change', dv);
+  on('yes', () => { log('Réponse : ça a démarré'); go('bravo'); }); on('no', () => { log('Réponse : ça n’a pas marché'); S.demo ? restart('branche', true) : go('rate'); }); on('again', () => restart(S.step === 'rate' ? 'branche' : S.err?.to, S.step === 'rate')); on('change', dv); on('retry', deliver); on('sans', () => { S.sans = true; render(); });
+  on('copya', async e => { e.target.textContent = await navigator.clipboard.writeText(location.href).then(() => 'Adresse copiée', () => 'Copie refusée'); });
   on('copy', async () => { await saveCopy(S.found); await replan(); render(); }); on('add', pick); on('add2', pick); on('demo2', startDemo); on('dl', () => download(S.versions.find(x => x.id === S.saved)));
   if ($('mots')) {
     const picks = [...$('panel').querySelectorAll('[data-vu]')];
@@ -1536,7 +1576,7 @@ $('versions').addEventListener('click', async e => {
 render(); $('build').textContent = 'Page du ' + BUILD + '.'; Journal.env(BUILD).catch(e => log('Détails indisponibles : ' + Journal.err(e)));
 { const b = blocked(); if (b) log(`Navigateur refusé : ${b[0]}. ${b[1]}`); }
 if (framed && blocked()) startDemo();
-else db.all().then(all => { if (S.demo || !all.length) return; S.versions = all.sort((a, b) => (b.userId?.id === 'HB18') - (a.userId?.id === 'HB18') || b.id.localeCompare(a.id)); S.sel ||= S.versions[0].id; log('Versions gardées ici : ' + S.versions.map(v => `${label(v)} (${v.source}, ${v.added})`).join(' ; ')); if (S.step === 'reset' || S.step === 'branche') render(); }).catch(e => log('Stockage indisponible : ' + e)).then(() => { if (location.hash === '#debug') openDebug(); });
+else db.all().then(all => { S.ready = true; if (S.demo || !all.length) { if (!S.demo && GIFT) render(); return; } S.versions = all.sort((a, b) => (b.userId?.id === 'HB18') - (a.userId?.id === 'HB18') || b.id.localeCompare(a.id)); S.sel ||= S.versions[0].id; log('Versions gardées ici : ' + S.versions.map(v => `${label(v)} (${v.source}, ${v.added})`).join(' ; ')); if (S.step === 'reset' || S.step === 'branche') render(); }).catch(e => { S.ready = true; log('Stockage indisponible : ' + e); }).then(() => { deliver(); if (location.hash === '#debug') openDebug(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !framed) navigator.serviceWorker.register('sw.js').catch(e => log('Copie hors connexion impossible : ' + Journal.err(e).split('\n')[0]));
 }
 </script>
